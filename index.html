@@ -195,6 +195,8 @@ main{display:flex;flex-direction:column}}
       <div id="l1box" hidden>
         <div class="mini"><canvas id="l1cv" aria-label="1D LUT"></canvas></div>
         <p class="hint" id="l1info"></p>
+        <label class="sl"><span>Range</span><select id="rangeMode" class="btn" style="min-height:36px"><option value="safe" selected>0–1 pair (Resolve-safe)</option><option value="ext">Extended input range</option></select><span></span></label>
+        <p class="hint">For the chain 3D LUT → inverse → 1D. The grey curve covers less than 0–1 (colours reach further), so the pair needs room beyond its ends. 0–1 pair: that room is squeezed into 0–1, every value between the LUTs stays inside 0–1, nothing can be clipped; the space between inverse and 1D is then a slightly compressed version of the input. Extended: the 1D keeps its exact input scale and uses LUT_1D_INPUT_RANGE, the inverse outputs values below 0 and above 1.</p>
         <label class="sl"><span>Inverse size</span><select id="invSize" class="btn" style="min-height:36px"><option>4096</option><option selected>16384</option><option>65536</option></select><span></span></label>
         <div class="row" style="margin-top:8px">
           <button class="btn" id="inv">Check invertibility</button>
@@ -852,7 +854,7 @@ function l1status() {
       const E = ext1D(L), rts = chans.map(c => C.chainError(E[c], S.lut.decimals || 7));
       const e = Math.max(...rts.map(r => r.max)), sl = Math.max(...rts.map(r => r.slope));
       const ext = E[0].x0 < 0 || E[0].x1 > 1;
-      html += `<br>Chain value → inverse → 1D (${$('invSize').value} values): max. error ${e.toExponential(1)} = ${(e * 1023).toFixed(2)} 10-bit code values over the full range 0–1.${ext ? ` The curve covers only ${Math.min(...chans.map(c => L.cols[c][0])).toFixed(3)}–${Math.max(...chans.map(c => L.cols[c][L.size - 1])).toFixed(3)}, so the 1D LUT is extended to input ${(inMin() + E[0].x0 * (inMax() - inMin())).toFixed(2)}–${(inMin() + E[0].x1 * (inMax() - inMin())).toFixed(2)} (LUT_1D_INPUT_RANGE): 3D LUT values beyond that range no longer get clipped.` : ''} Inverse is up to ${sl.toFixed(0)}× steeper than linear.`;
+      html += `<br>Chain value → inverse → 1D (${$('invSize').value} values): max. error ${e.toExponential(1)} = ${(e * 1023).toFixed(2)} 10-bit code values over the full range 0–1.${ext ? ` The curve covers only ${Math.min(...chans.map(c => L.cols[c][0])).toFixed(3)}–${Math.max(...chans.map(c => L.cols[c][L.size - 1])).toFixed(3)}, so the pair gets room beyond the ends (input ${(inMin() + E[0].x0 * (inMax() - inMin())).toFixed(2)}–${(inMin() + E[0].x1 * (inMax() - inMin())).toFixed(2)}${$('rangeMode').value === 'safe' ? ', squeezed into 0–1: no value between the LUTs leaves 0–1' : ', via LUT_1D_INPUT_RANGE'}): 3D LUT values beyond the curve no longer get clipped.` : ''} Inverse is up to ${sl.toFixed(0)}× steeper than linear.`;
     }
     if (L.fixInfo) html += `<br>Correction: max. change ${L.fixInfo.max.toFixed(5)}, ${L.fixInfo.changed} of ${L.size} values adjusted.`;
     const b3 = check3D().filter(([, r]) => !r.ok);
@@ -919,7 +921,7 @@ $('inv').onclick = async () => {
   l1status(); drawL1(); toast(msg.join(' ') || 'Done.');
 };
 $('minSlope').onchange = () => { prefs.save(); if (S.fixOn) changed(); else if (S.l1) refresh1D(); inv3dStatus(); };
-$('invSize').onchange = () => { l1status(); drawL1(); };
+$('invSize').onchange = $('rangeMode').onchange = () => { l1status(); drawL1(); };
 $('interp1d').onchange = () => { if (S.l1) refresh1D(); };
 $('npts').onchange = () => { // redistribute control points along the current curves
   NPTS = +$('npts').value; prefs.save();
@@ -963,20 +965,27 @@ function header1D(extra) {
 }
 $('ex1d').onclick = () => {
   const L = S.l1; if (!L) return;
-  const E = ext1D(L), span = inMax() - inMin(), ext = E[0].x0 < 0 || E[0].x1 > 1;
+  const E = ext1D(L), span = inMax() - inMin(), ext = E[0].x0 < 0 || E[0].x1 > 1, safe = $('rangeMode').value === 'safe';
   const desc = `1D LUT from the grey axis${L.merged ? ' (RGB merged)' : ''}${L.fixInfo ? ', made invertible' : ''}${$('interp1d').value === 'pchip' ? ', smooth monotone cubic interpolation' : ''}`;
-  const head = [desc].concat(ext ? ['Input range extended linearly beyond the curve so it pairs with the inverse for all values 0-1'] : []);
-  const txt = ext ? C.write1D(E.map(e => e.fwd), { header: header1D(head), decimals: S.lut.decimals, eol: S.lut.eol, inputRange: [inMin() + E[0].x0 * span, inMin() + E[0].x1 * span] })
-    : C.write1D(L.cols, { header: header1D(head), decimals: S.lut.decimals, eol: S.lut.eol, domainMin: S.lut.domainMin, domainMax: S.lut.domainMax });
-  saveText(baseName() + '_1D.cube', txt);
+  let head = [desc], txt;
+  if (!ext) txt = C.write1D(L.cols, { header: header1D(head), decimals: S.lut.decimals, eol: S.lut.eol, domainMin: S.lut.domainMin, domainMax: S.lut.domainMax });
+  else if (safe) {
+    head.push(`0-1 pair for 3D -> inverse -> 1D: input 0-1 here = original input ${(inMin() + E[0].x0 * span).toFixed(4)} to ${(inMin() + E[0].x1 * span).toFixed(4)}, curve extended linearly beyond its ends`, 'Use together with the inverse exported in the same mode; not for footage directly');
+    txt = C.write1D(E.map(e => e.fwd), { header: header1D(head), decimals: S.lut.decimals, eol: S.lut.eol });
+  } else {
+    head.push('Input range extended linearly beyond the curve so it pairs with the inverse for all values 0-1');
+    txt = C.write1D(E.map(e => e.fwd), { header: header1D(head), decimals: S.lut.decimals, eol: S.lut.eol, inputRange: [inMin() + E[0].x0 * span, inMin() + E[0].x1 * span] });
+  }
+  saveText(baseName() + (ext && safe ? '_1D_pair01' : '_1D') + '.cube', txt);
 };
 $('exinv').onclick = () => {
   const L = S.l1; if (!L) return;
-  const span = inMax() - inMin(), E = ext1D(L);
-  const inv = E.map(e => e.inv.map(x => inMin() + x * span));
+  const span = inMax() - inMin(), E = ext1D(L), ext = E[0].x0 < 0 || E[0].x1 > 1, safe = ext && $('rangeMode').value === 'safe';
+  const inv = E.map(e => e.inv.map(x => safe ? (x - e.x0) / (e.x1 - e.x0) : inMin() + x * span));
   const rt = Math.max(...E.map(e => C.chainError(e, S.lut.decimals || 7).max));
-  const txt = C.write1D(inv, { header: header1D(['Inverse of the 1D LUT (input 0-1 = output of the forward LUT, e.g. of the 3D LUT)', 'Pair with the 1D LUT exported from the same version (its input range is extended to match)', `Chain value -> inverse -> 1D max. error ${rt.toExponential(2)}`]), decimals: S.lut.decimals, eol: S.lut.eol });
-  saveText(baseName() + '_1D_inverse.cube', txt);
+  const head = ['Inverse of the 1D LUT (input 0-1 = output of the forward LUT, e.g. of the 3D LUT)', safe ? 'Output stays within 0-1 (0-1 pair, Resolve-safe); pair with the 1D LUT exported in the same mode' : 'Pair with the 1D LUT exported from the same version and mode', `Chain value -> inverse -> 1D max. error ${rt.toExponential(2)}`];
+  const txt = C.write1D(inv, { header: header1D(head), decimals: S.lut.decimals, eol: S.lut.eol });
+  saveText(baseName() + (safe ? '_1D_pair01_inverse' : '_1D_inverse') + '.cube', txt);
 };
 
 /* ---------- open / export ---------- */
@@ -1099,7 +1108,7 @@ const ro = new ResizeObserver(() => { drawCurves(); drawWedge(); drawL1(); }); r
 if (document.fonts) document.fonts.ready.then(() => { drawCurves(); drawWedge(); });
 if ('serviceWorker' in navigator && window.top === window && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
 /* ---------- version: shown in the header; a newer one on the server shows a Reload bar ---------- */
-const APP_VERSION = '1.16', APP_DATE = '2026-12-10';
+const APP_VERSION = '1.17', APP_DATE = '2026-12-10';
 $('ver').textContent = `v${APP_VERSION}`; $('ver').title = `Version ${APP_VERSION} · ${APP_DATE}`;
 const newer = (a, b) => { const p = v => String(v).split('.').map(Number); const x = p(a), y = p(b); for (let i = 0; i < Math.max(x.length, y.length); i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
 async function checkVersion() {

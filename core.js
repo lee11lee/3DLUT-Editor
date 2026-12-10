@@ -153,10 +153,26 @@
     const fo = makePchip(orig.x, orig.y), fe = makePchip(edit.x, edit.y);
     const d = new Float64Array(M);
     for (let j = 0; j < M; j++) { const x = j / (M - 1); d[j] = fe(x) - fo(x); }
-    return { mono, N, M, d };
+    let lo = Infinity, loAt = 0, hiAt = 0, nonmono = false;
+    for (let i = 0; i < N; i++) { if (diag[i] < lo) { lo = diag[i]; loAt = i; } if (diag[i] > diag[hiAt]) hiAt = i; if (i && diag[i] < diag[i - 1]) nonmono = true; }
+    return { mono, N, M, d, lo, hi: mono[N - 1], nonmono, diag: Float64Array.from(diag), loAt, hiAt };
   }
   function deltaAt(tb, v, xin) {
     const mono = tb.mono, N = tb.N;
+    if (tb.nonmono && xin !== undefined) {
+      // source curve falls somewhere: of all input positions that give this output value,
+      // use the one nearest to the point's own coordinate (exact on the grey axis)
+      const g = tb.diag; let best = -1, bd = Infinity;
+      for (let i = 0; i < N - 1; i++) {
+        const a = g[i], b = g[i + 1];
+        if ((v < a && v < b) || (v > a && v > b)) continue;
+        const x = (a === b ? i + Math.min(1, Math.max(0, xin * (N - 1) - i)) : i + (v - a) / (b - a)) / (N - 1);
+        const dd = Math.abs(x - xin); if (dd < bd) { bd = dd; best = x; }
+      }
+      const x = best >= 0 ? best : (v > tb.hi ? tb.hiAt : tb.loAt) / (N - 1);
+      const p = x * (tb.M - 1), i = Math.min(tb.M - 2, p | 0), f = p - i;
+      return tb.d[i] + (tb.d[i + 1] - tb.d[i]) * f;
+    }
     // first index with mono >= v
     let lo = 0, hi = N;
     while (lo < hi) { const k = (lo + hi) >> 1; if (mono[k] < v) lo = k + 1; else hi = k; }
@@ -187,7 +203,15 @@
         if (diagonal) coord = k;
         else coord = c === 0 ? k % N : c === 1 ? ((k / N) | 0) % N : (k / (N * N)) | 0;
         const o = k * 3 + c;
-        let v = tb ? src[o] + deltaAt(tb, src[o], coord * inv) : src[o];
+        let v = src[o];
+        if (tb) {
+          let d = deltaAt(tb, v, coord * inv);
+          // beyond the grey axis' own range (brighter than its white, darker than its black)
+          // a lift or drop fades out towards the output limit instead of clipping
+          if (clamp && d > 0 && v > tb.hi) d *= Math.max(0, clamp[1] - v) / Math.max(1e-9, clamp[1] - tb.hi);
+          else if (clamp && d < 0 && v < tb.lo) d *= Math.max(0, v - clamp[0]) / Math.max(1e-9, tb.lo - clamp[0]);
+          v += d;
+        }
         if (clamp) v = v < clamp[0] ? clamp[0] : v > clamp[1] ? clamp[1] : v;
         if (fx && fx[coord]) {
           // full offset on the grey axis; off the axis it fades out towards the output
@@ -322,10 +346,11 @@
     }
     return out;
   }
-  /* Monotone envelope that keeps the curve's extremes: in the upper part the running
-     maximum (a highlight shoulder that dips again keeps its peak instead of being
-     averaged down), in the lower part the running minimum from the right (blacks keep
-     their deepest value). A blend with a rising weight stays monotone because U >= L. */
+  /* Envelope that keeps both end points: in the lower part the running maximum from
+     the left (a dip after black is lifted to the black level), in the upper part the
+     running minimum from the right (a bump before white is lowered to the white level).
+     So white is never raised (nothing gets pushed into clipping) and black never lowered.
+     The blend may have tiny violations where the weight changes; projectStrict cleans them. */
   function envelope(y) {
     const n = y.length, U = new Float64Array(n), L = new Float64Array(n);
     let m = -Infinity; for (let i = 0; i < n; i++) { m = Math.max(m, y[i]); U[i] = m; }
@@ -333,7 +358,7 @@
     const out = new Float64Array(n);
     for (let i = 0; i < n; i++) {
       const t = Math.min(1, Math.max(0, (i / (n - 1) - 0.15) / 0.45)), w = t * t * (3 - 2 * t);
-      out[i] = w * U[i] + (1 - w) * L[i];
+      out[i] = (1 - w) * U[i] + w * L[i];
     }
     return out;
   }
@@ -348,6 +373,8 @@
     // output bounds (e.g. 0..1 for a clamped LUT): never push values outside, or they get clipped flat again
     let lo = opts.lo === undefined ? -Infinity : opts.lo, hi = opts.hi === undefined ? Infinity : opts.hi;
     if (sign < 0) [lo, hi] = [-hi, -lo];
+    // keep the end points: white is not raised, black is not lowered
+    lo = Math.max(lo, y[0]); hi = Math.min(hi, y[n - 1]);
     let fixed = projectStrict(envelope(y), eps, lo, hi);
     for (let it = 0; it < 6; it++) {
       const d = new Float64Array(n); for (let i = 0; i < n; i++) d[i] = fixed[i] - y[i];
@@ -405,6 +432,30 @@
     return { fix: { off, base }, max: Math.max(...info) };
   }
 
+  /* Move the control points so the curves themselves follow the invertible target.
+     diagRGB: source grey axis (N x 3), orig/ctrl: per-channel {x, y}. Returns new ctrl y
+     arrays. Wiggles finer than the control-point spacing are left for invertibleFix. */
+  function invertibleCurves(diagRGB, N, orig, ctrl, clamp, minSlope) {
+    const ys = ctrl.map(k => Float64Array.from(k.y));
+    for (let it = 0; it < 3; it++) {
+      const tables = [0, 1, 2].map(c => buildDeltaTable(diagRGB.filter((_, i) => i % 3 === c), orig[c], { x: ctrl[c].x, y: ys[c] }));
+      const diag = applyDeltas(diagRGB, tables, clamp, N, true);
+      const { fix } = invertibleFix(diag, N, clamp, minSlope);
+      let moved = 0;
+      for (let c = 0; c < 3; c++) {
+        const d = fix.off[c]; // exact grid offsets, sampled at the control points
+        for (let k = 1; k < ys[c].length - 1; k++) { // end points stay: white and black keep their level
+          const p = ctrl[c].x[k] * (N - 1), i = Math.min(N - 2, Math.floor(p)), u = p - i;
+          const dv = d[i] * (1 - u) + d[i + 1] * u;
+          ys[c][k] += dv; if (clamp) ys[c][k] = Math.min(clamp[1], Math.max(clamp[0], ys[c][k]));
+          moved = Math.max(moved, Math.abs(dv));
+        }
+      }
+      if (moved < 1e-5) break;
+    }
+    return ys;
+  }
+
   function write1D(cols, opts) {
     const d = opts.decimals || 7, eol = opts.eol || '\n', n = cols[0].length;
     const lines = (opts.header || []).slice();
@@ -416,6 +467,6 @@
     return lines.join(eol) + eol;
   }
 
-  const api = { parseCube, writeCube, grayAxis, makePchip, reduceCurves, buildDeltaTable, deltaAt, applyDeltas, dataRange, linToCineon, linToLogC3, crc32, zipOne, identityLut, curvesTo1D, checkInvertible, pava, projectStrict, makeInvertible, invert1D, write1D, roundTrip, envelope, invertibleFix };
+  const api = { parseCube, writeCube, grayAxis, makePchip, reduceCurves, buildDeltaTable, deltaAt, applyDeltas, dataRange, linToCineon, linToLogC3, crc32, zipOne, identityLut, curvesTo1D, checkInvertible, pava, projectStrict, makeInvertible, invert1D, write1D, roundTrip, envelope, invertibleFix, invertibleCurves };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.LutCore = api;
 })(this);

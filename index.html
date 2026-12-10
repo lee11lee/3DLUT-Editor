@@ -175,10 +175,10 @@ main{display:flex;flex-direction:column}}
     </div>
     <div>
       <h2>Invertibility</h2>
-      <div class="row"><button class="btn" id="inv3d" aria-pressed="false">Make invertible</button></div>
+      <div class="row"><button class="btn" id="inv3d">Make invertible</button></div>
       <label class="sl" style="margin-top:8px"><span>Min. slope</span><select id="minSlope" class="btn" style="min-height:36px"><option>0.01</option><option>0.02</option><option selected>0.05</option><option>0.1</option><option>0.2</option></select><span></span></label>
       <p class="hint" id="inv3dInfo"></p>
-      <p class="hint">Make invertible keeps the R, G, B grey-axis curves of the 3D LUT strictly rising, also while you keep editing. Min. slope: how flat a curve may get. The inverse is at most 1 / min. slope times steeper than linear (0.05 → 20×): higher gives a cleaner inverse in flat highlights and shadows, but changes the curve more.</p>
+      <p class="hint">Make invertible moves the control points so the R, G, B curves of the 3D LUT rise everywhere; moved points get selected, Undo shows the curves before. Wiggles in the source between two points are evened out on the grid. Min. slope: how flat a curve may get. The inverse is at most 1 / min. slope times steeper than linear (0.05 → 20×): higher gives a cleaner inverse in flat highlights and shadows, but changes the curve more.</p>
     </div>
     <div>
       <h2>1D LUT</h2>
@@ -281,7 +281,6 @@ function changed(save = true) {
     if (r.max > 0) { S.fix = r.fix; S.fixMax = r.max; S.editDiag = C.applyDeltas(S.diagRGB, S.tables, S.clamp, S.lut.size, true, S.fix); }
   }
   S.dirty = S.tables.some(Boolean) || !!S.fix;
-  if ($('inv3d')) { $('inv3d').textContent = S.fixOn ? 'Invertible: on' : 'Make invertible'; $('inv3d').setAttribute('aria-pressed', S.fixOn ? 'true' : 'false'); $('inv3d').classList.toggle('on', !!S.fixOn); }
   drawCurves(); drawWedge(); updateUI(); if (typeof inv3dStatus === 'function') inv3dStatus();
   if (S.l1 && save) refresh1D();
   if (save) saveSoon();
@@ -884,7 +883,7 @@ $('inv').onclick = async () => {
   const ok = await confirmDlg(`<p>An inverse needs a curve that rises everywhere, here with a slope of at least ${minSlope()}. These spots prevent that:</p><ul style="margin:0 0 10px;padding-left:20px;color:#cfcfcf">${list}</ul><p>Adjust the curves as little and as smoothly as possible so they become invertible? Values stay inside the output range, so nothing gets clipped flat again.</p>`);
   if (!ok) return toast('No correction made.');
   let msg = [];
-  if (bad3.length && $('dlg3d').checked) { pushUndo(); S.fixOn = true; changed(); msg.push(`3D curves made invertible (largest change ${S.fixMax.toFixed(4)}).`); }
+  if (bad3.length && $('dlg3d').checked) { const r = makeInvertible3D(); msg.push(`3D curves made invertible: ${r.moved} points moved (selected).`); }
   const L2 = S.l1; L2.checked = true;
   const chans2 = L2.merged ? [0] : [0, 1, 2];
   if (chans2.some(c => !C.checkInvertible(q1D(L2.cols[c]), req1D(L2.size)).ok)) {
@@ -899,12 +898,24 @@ $('invSize').onchange = () => { l1status(); drawL1(); };
 function inv3dStatus() {
   if (!S.lut || S.empty) return $('inv3dInfo').textContent = '';
   const b3 = check3D().filter(([, r]) => !r.ok);
-  $('inv3dInfo').innerHTML = (S.fixOn ? `On: largest change ${S.fixMax.toFixed(4)}. ` : '') + (b3.length ? `<span class="warn">3D grey axis not invertible:</span> ${b3.map(([c, r]) => `${NAMES[c]} at ${badRanges(r.bad, S.lut.size)}`).join('; ')}` : '<span class="ok">3D grey axis invertible.</span>');
+  $('inv3dInfo').innerHTML = (S.fixOn && S.fixMax > 1e-4 ? `Fine correction on the grid: max. ${S.fixMax.toFixed(4)}. ` : '') + (b3.length ? `<span class="warn">3D grey axis not invertible:</span> ${b3.map(([c, r]) => `${NAMES[c]} at ${badRanges(r.bad, S.lut.size)}`).join('; ')}` : '<span class="ok">3D grey axis invertible.</span>');
+}
+function makeInvertible3D() { // moves the control points; one undo step
+  const before = S.ctrl.map(k => k.y.slice());
+  pushUndo();
+  const ys = C.invertibleCurves(S.diagRGB, S.lut.size, S.orig, S.ctrl, S.clamp, minSlope());
+  ys.forEach((y, c) => { S.ctrl[c].y = y; });
+  S.fixOn = true; // grid-level fine correction for wiggles between control points
+  let moved = 0, mx = 0;
+  S.sel = S.ctrl.map((k, c) => Uint8Array.from(k.y, (v, i) => { const d = Math.abs(v - before[c][i]); mx = Math.max(mx, d); if (d > 1e-5) { moved++; return 1; } return 0; }));
+  changed();
+  return { moved, mx };
 }
 $('inv3d').onclick = () => {
   if (!S.lut || S.empty) return toast('Load a LUT first.');
-  pushUndo(); S.fixOn = !S.fixOn; changed();
-  toast(S.fixOn ? (S.fixMax > 0 ? `3D curves made invertible: largest change ${S.fixMax.toFixed(4)}. Stays on while you edit. Undo or tap again to turn it off.` : 'The 3D curves are already invertible. It stays on while you edit.') : 'Invertibility correction off.');
+  if (!check3D().some(([, r]) => !r.ok)) return toast('The 3D curves are already invertible.');
+  const r = makeInvertible3D();
+  toast(r.moved ? `${r.moved} points moved (largest move ${r.mx.toFixed(4)}), they are selected. ${S.fixMax > 1e-4 ? `Small wiggles between points are evened out on the grid (max. ${S.fixMax.toFixed(4)}). ` : ''}Undo shows the curves before.` : `No points needed to move; small wiggles evened out on the grid (max. ${S.fixMax.toFixed(4)}). Undo reverts it.`);
 };
 $('unfix').onclick = () => { const L = S.l1; if (!L || !L.before) return; L.cols = L.before; L.before = null; L.fixInfo = null; $('unfix').hidden = true; l1status(); drawL1(); };
 function header1D(extra) {

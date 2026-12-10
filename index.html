@@ -1,0 +1,957 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>LUT Curves</title>
+<meta name="claude:search" content="A curve editor for 3D LUTs in .cube format: load a LUT, adjust the grey-axis curves for red, green and blue through control points with zoom, and save it at the same resolution, or derive a 1D LUT and its inverse. Neutral grey workspace with a large curve plot, channel switches and a grey-wedge preview strip with before/after comparison. Similar to the curves tools in colour-grading software.">
+<meta name="theme-color" content="#1d1d1d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="LUT Curves">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a quiet grading-suite instrument; precise, no decoration.
+   IDEA: the curves panel of a colour-correction console, set on a neutral 18% grey surround.
+   PICTURE: the large curve plot itself, with the grey wedge strip running beneath it like a step tablet.
+   COLOUR and TYPE: neutral greys only (colour judgement needs a neutral surround), R/G/B as the sole hues; IBM Plex Sans + Plex Mono for values.
+   LAYOUT: thin tool bar, plot left and channel panel right; wedge band full width; below 760px plot, wedge, panel stacked. */
+:root{color-scheme:dark;--bg:#1d1d1d;--panel:#262626;--line:#373737;--ink:#e8e8e8;--mut:#9b9b9b;--soft:#2f2f2f;--hi:#f4f4f4;
+--r:#ff5f57;--g:#3fd16a;--b:#4f9dff;--sans:"IBM Plex Sans",system-ui,-apple-system,sans-serif;--mono:"IBM Plex Mono",ui-monospace,Menlo,monospace}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 var(--sans);overflow-x:clip;
+padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);-webkit-tap-highlight-color:transparent}
+button,input,select{font:inherit;color:inherit}
+claude-header{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px max(2vw,12px);border-bottom:1px solid var(--line);background:var(--bg)}
+.brand{font-weight:600;font-size:17px;letter-spacing:.01em;margin-right:6px;display:flex;align-items:center;gap:8px}
+.brand i{width:18px;height:18px;border-radius:4px;background:linear-gradient(135deg,var(--r),var(--g) 50%,var(--b));display:inline-block}
+.file{flex:1 1 220px;display:flex;flex-direction:column;line-height:1.25;overflow:hidden}
+.file b{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.file span{color:var(--mut);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.btn{min-height:40px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:var(--soft);cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:6px;touch-action:manipulation}
+.btn:hover{background:#383838}.btn:focus-visible,.seg button:focus-visible,.chan button:focus-visible{outline:2px solid var(--hi);outline-offset:2px}
+.btn.pri{background:var(--hi);color:#111;border-color:var(--hi);font-weight:600}.btn.pri:hover{background:#fff}
+.btn:disabled{opacity:.4;cursor:default}
+.btn.on{background:#e8e8e8;color:#111;border-color:#e8e8e8}
+[hidden]{display:none!important}
+main{display:grid;grid-template-columns:minmax(0,1fr) 320px;grid-template-areas:'plot side' 'wedge side';align-items:start}
+.plot{grid-area:plot}.wedge{grid-area:wedge;border-right:1px solid var(--line)}aside{grid-area:side;align-self:stretch;min-height:100%}
+.plot{padding:14px max(1.5vw,10px) 6px;border-right:1px solid var(--line)}
+.fig{position:relative;height:clamp(320px,calc(100vh - 300px),820px);min-height:320px}
+.fig>canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair}
+.ptools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+.ptools .seg button{padding:0 11px}
+.pwrap{display:grid;grid-template-columns:minmax(0,1fr) 76px;gap:10px;align-items:center}
+.mover{display:flex;flex-direction:column;gap:8px;align-items:stretch}
+.mover .btn{min-height:64px;font-size:22px;padding:0}
+.mover select.btn{min-height:40px;font-size:13px;padding:0 2px;text-align:center}
+.mover.idle .btn[data-m]{opacity:.45}
+.mlab{font-size:12px;color:var(--mut);text-align:center}
+.hist .btn{padding:0 11px}
+.readout{display:flex;gap:14px;flex-wrap:wrap;align-items:center;min-height:44px;font:13px/1.3 var(--mono);color:var(--mut);padding:4px 2px}
+.readout b{color:var(--ink);font-weight:500}
+aside{padding:14px;display:flex;flex-direction:column;gap:18px;background:var(--panel)}
+h2{font-size:13px;font-weight:600;color:var(--mut);margin:0 0 8px}
+.chan{display:grid;grid-template-columns:1fr 44px 44px 44px;gap:6px;align-items:center;margin-bottom:6px}
+.chan .nm{display:flex;align-items:center;gap:8px;font-weight:500}
+.chan .nm i{width:12px;height:12px;border-radius:50%}
+.chan button{height:40px;border-radius:8px;border:1px solid var(--line);background:var(--soft);cursor:pointer;display:grid;place-items:center;padding:0;touch-action:manipulation}
+.chan button.on{background:#e8e8e8;color:#111;border-color:#e8e8e8}
+.chan button svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.chan .hd{font-size:12px;color:var(--mut);text-align:center}
+.row{display:flex;gap:6px;flex-wrap:wrap}
+.row .btn{flex:1 1 auto;padding:0 10px}
+.row4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}.row4 .btn{padding:0 4px;font-size:14px}
+label.sl{display:grid;grid-template-columns:auto 1fr 36px;gap:10px;align-items:center;font-size:14px}
+label.sl output{font:13px var(--mono);text-align:right;color:var(--mut)}
+input[type=range]{width:100%;accent-color:#d8d8d8;height:32px}
+.num{display:flex;gap:6px;align-items:center}
+.num input{width:110px;height:40px;border-radius:8px;border:1px solid var(--line);background:#1a1a1a;padding:0 10px;font:16px var(--mono)}
+.hint{font-size:13px;color:var(--mut);margin:0}
+.wedge{padding:12px max(1.5vw,10px) 18px;border-top:1px solid var(--line)}
+.whead{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:10px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.seg button{min-height:38px;padding:0 13px;border:0;background:var(--soft);cursor:pointer;border-right:1px solid var(--line);touch-action:manipulation}
+.seg button:last-child{border-right:0}.seg button.on{background:#e8e8e8;color:#111;font-weight:500}
+.wfig{position:relative;height:132px;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.wfig canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:pointer}
+.toast{position:fixed;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#f0f0f0;color:#111;padding:10px 16px;border-radius:10px;font-size:14px;max-width:min(92vw,560px);box-shadow:0 6px 30px #0008;opacity:0;pointer-events:none;transition:opacity .2s}
+.toast.show{opacity:1}.toast.err{background:#ffd9d6}
+.mini{position:relative;height:150px;margin-top:10px;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.mini canvas{position:absolute;inset:0;width:100%;height:100%}
+.ok{color:#7ee08f}.warn{color:#ffb4ad}
+.dlg{position:fixed;inset:0;background:#000a;display:none;place-items:center;z-index:10;padding:16px}
+.dlg.show{display:grid}
+.dlg>div{background:#2b2b2b;border:1px solid #444;border-radius:14px;padding:20px;max-width:460px;width:100%;box-shadow:0 20px 60px #000a}
+.dlg h3{margin:0 0 8px;font-size:18px;font-weight:600}.dlg p{margin:0 0 10px;color:#cfcfcf}
+.dlg .row{justify-content:flex-end;margin-top:14px}.dlg .row .btn{flex:0 0 auto}
+.drop{position:fixed;inset:0;border:3px dashed #ddd;background:#0009;display:none;place-items:center;font-size:20px;z-index:5}
+.drop.show{display:grid}
+.busy{opacity:.6;pointer-events:none}
+@media (max-width:760px){.pwrap{grid-template-columns:minmax(0,1fr) 58px}.hist .btn{font-size:14px}main{grid-template-columns:minmax(0,1fr)}.plot,.wedge{border-right:0}.fig{height:min(100vw,66vh)}aside{order:3}.wedge{order:2}
+main{display:flex;flex-direction:column}}
+@media (prefers-reduced-motion:reduce){.toast{transition:none}}
+</style>
+</head>
+<body>
+<claude-header>
+  <div class="brand"><i></i>LUT Curves</div>
+  <div class="file"><b id="fname">Demo LUT</b><span id="finfo">33³ · synthetic, for trying things out</span></div>
+  <div class="row hist">
+    <button class="btn" id="undo" title="Undo (⌘Z)">↶ Undo</button>
+    <button class="btn" id="redo" title="Redo (⇧⌘Z)">↷ Redo</button>
+    <button class="btn" id="reset" title="Discard all changes">Reset to source</button>
+  </div>
+  <button class="btn" id="open">Open LUT</button>
+  <button class="btn pri" id="export">Export</button>
+  <input type="file" id="fileIn" hidden>
+</claude-header>
+
+<main>
+  <section class="plot">
+    <div class="ptools">
+      <div class="seg" id="zoomBar" role="group" aria-label="Zoom">
+        <button data-z="all">All</button><button data-z="sh">Shadows</button><button data-z="mid">Mids</button><button data-z="hi">Highlights</button><button data-z="out" aria-label="Zoom out">−</button><button data-z="in" aria-label="Zoom in">+</button>
+      </div>
+      <button class="btn" id="invView" aria-pressed="false">Inverse view</button>
+    </div>
+    <div class="pwrap">
+      <div class="fig" id="fig"><canvas id="cv" aria-label="Curve editor"></canvas></div>
+      <div class="mover" id="mover" aria-label="Move selected points">
+        <span class="mlab" id="mlab">Output</span>
+        <button class="btn" data-m="1">▲</button>
+        <button class="btn" data-m="-1">▼</button>
+        <select id="stepSel" class="btn" aria-label="Step size"><option value="0.0001">0.0001</option><option value="0.0005">0.0005</option><option value="0.001" selected>0.001</option><option value="0.005">0.005</option><option value="0.01">0.01</option></select>
+        <span class="mlab">Step</span>
+      </div>
+    </div>
+    <div class="readout" id="readout">Tap a point or drag a box to select control points.</div>
+  </section>
+
+  <section class="wedge" id="wedgeSec">
+    <div class="whead">
+      <div class="seg" id="wmode" role="group" aria-label="Gradient">
+        <button data-m="lin" class="on">Linear</button><button data-m="cin">Cineon wedge</button><button data-m="logc">LogC3 wedge</button>
+      </div>
+      <div class="row" style="flex:0 1 auto">
+        <button class="btn" id="cmp" aria-pressed="false">Show before</button>
+        <button class="btn" id="hold">Hold: before</button>
+      </div>
+    </div>
+    <div class="wfig"><canvas id="wv" aria-label="Grey wedge through the LUT"></canvas></div>
+  </section>
+
+  <aside>
+    <div>
+      <h2>Channels</h2>
+      <div class="chan"><span></span><span class="hd">Show</span><span class="hd">Lock</span><span class="hd">Solo</span></div>
+      <div id="chans"></div>
+      <p class="hint">Show hides or shows a channel. Lock keeps it visible but protects it from changes. Solo shows only that one channel and makes only it editable; the others stay unchanged.</p>
+      <label class="sl" style="margin-top:6px"><span>Link RGB</span><span></span><button class="btn" id="link" aria-pressed="false" style="min-height:34px;padding:0 10px">Off</button></label>
+    </div>
+    <div>
+      <h2>Edit</h2>
+      <label class="sl"><span>Falloff</span><input type="range" id="fall" min="0" max="6" step="1" value="2"><output id="fallO">2</output></label>
+      <div class="row" style="margin-top:8px">
+        <button class="btn" id="dragOk" aria-pressed="false">Drag: off</button>
+        <button class="btn" id="fine" aria-pressed="false">Fine ×0.2</button>
+        <button class="btn" id="addSel" aria-pressed="false">Add to selection</button>
+      </div>
+      
+      <div class="num" style="margin-top:8px"><span>Output</span><input id="yval" inputmode="decimal" disabled placeholder="–"><span class="hint" id="ylab"></span></div>
+      <div class="row" style="margin-top:10px">
+        <button class="btn" id="smooth">Smooth</button>
+        <button class="btn" id="selAll">Select all</button>
+      </div>
+      <div class="row" style="margin-top:6px"><button class="btn" id="delPt">Delete point</button></div>
+      <p class="hint" style="margin-top:6px">Double-click or double-tap an empty spot to insert a point, handy when zoomed in.</p>
+    </div>
+    <div>
+      <h2>1D LUT</h2>
+      <div class="row">
+        <button class="btn" id="merge">Merge RGB</button>
+        <button class="btn" id="to1d">Convert to 1D LUT</button>
+      </div>
+      <label class="sl" style="margin-top:8px"><span>Size</span><select id="size1d" class="btn" style="min-height:36px"><option>1024</option><option selected>4096</option><option>65536</option></select><span></span></label>
+      <div id="l1box" hidden>
+        <div class="mini"><canvas id="l1cv" aria-label="1D LUT"></canvas></div>
+        <p class="hint" id="l1info"></p>
+        <div class="row" style="margin-top:8px">
+          <button class="btn" id="inv">Check invertibility</button>
+        </div>
+        <div class="row" style="margin-top:6px">
+          <button class="btn" id="ex1d">Export 1D</button>
+          <button class="btn" id="exinv">Export inverse</button>
+        </div>
+        <div class="row" style="margin-top:6px"><button class="btn" id="unfix" hidden>Discard correction</button></div>
+      </div>
+    </div>
+    <p class="hint">Tap points to select them; ▲ and ▼ next to the curve move them vertically only, and neighbours follow with a soft falloff. Hold a button to repeat. Zoom: range buttons, pinch or ⌘ + scroll; pan with two fingers. On the Mac: Shift or ⌘ adds to the selection, arrow keys nudge, ⌘Z undoes.</p>
+  </aside>
+</main>
+
+<div class="toast" id="toast" role="status"></div>
+<div class="dlg" id="dlg" role="dialog" aria-modal="true" aria-labelledby="dlgT"><div>
+  <h3 id="dlgT">The 1D LUT is not invertible</h3>
+  <div id="dlgB"></div>
+  <div class="row"><button class="btn" id="dlgNo">Cancel</button><button class="btn pri" id="dlgYes">Make invertible</button></div>
+</div></div>
+<div class="drop" id="drop">Drop a .cube file here</div>
+
+<script src="core.js"></script>
+<script>
+{
+const C = window.LutCore;
+const $ = id => document.getElementById(id);
+const COLS = ['#ff5f57', '#3fd16a', '#4f9dff'], NAMES = ['Red', 'Green', 'Blue'];
+const NPTS = 20;
+
+const S = {
+  lut: null, name: '', diag: null, diagRGB: null, orig: null, ctrl: null, clamp: null,
+  vis: [1, 1, 1], lock: [0, 0, 0], solo: -1, link: true, fine: false, add: false,
+  sel: [new Uint8Array(NPTS), new Uint8Array(NPTS), new Uint8Array(NPTS)],
+  fall: 2, dragOk: false, inv: false, mode: 'lin', cmp: false, hold: false, undo: [], redo: [],
+  tables: [null, null, null], editDiag: null, dirty: false
+};
+
+/* ---------- loading ---------- */
+function setLut(lut, name, savedY) {
+  S.lut = lut; S.name = name;
+  S.diag = C.grayAxis(lut);
+  const N = lut.size;
+  S.diagRGB = new Float64Array(N * 3);
+  for (let i = 0; i < N; i++) for (let c = 0; c < 3; c++) S.diagRGB[i * 3 + c] = S.diag[c][i];
+  const red = C.reduceCurves(S.diag, NPTS), X = red[0].x;
+  S.orig = red.map(o => ({ x: X, y: o.y }));
+  S.ctrl = S.orig.map(o => ({ x: X, y: o.y.slice() }));
+  S.source = snap();
+  if (savedY && savedY.X && savedY.cy) { try { restore(savedY, true); } catch (e) {} }
+  else if (Array.isArray(savedY) && savedY.length === 3 && savedY.every((y, c) => y.length === S.ctrl[c].y.length)) savedY.forEach((y, c) => S.ctrl[c].y.set(y));
+  S.view = { x0: 0, x1: 1, y0: 0, y1: 1 };
+  const [lo, hi] = C.dataRange(lut.data);
+  S.clamp = lo >= 0 && hi <= 1 ? [0, 1] : null;
+  S.sel = S.ctrl.map(k => new Uint8Array(k.y.length));
+  S.undo = []; S.redo = []; S.l1 = null; if ($('l1box')) $('l1box').hidden = true;
+  const d = lut.domainMin[0] !== 0 || lut.domainMax[0] !== 1 ? ` · Domain ${lut.domainMin[0]}–${lut.domainMax[0]}` : '';
+  const cm = lut.header.filter(h => h.trim().startsWith('#')).map(h => h.replace(/^\s*#\s?/, '')).find(h => /input|eingang/i.test(h));
+  $('fname').textContent = name;
+  $('finfo').textContent = `${N}³ · ${lut.decimals} decimals${d}${cm ? ' · ' + cm : ''}`;
+  changed(false);
+}
+
+async function openFile(file) {
+  if (!file) return;
+  document.body.classList.add('busy');
+  try {
+    const text = await file.text();
+    const lut = C.parseCube(text);
+    if (![33, 64, 65].includes(lut.size)) toast(`Note: grid size ${lut.size}³ is not one of 33, 64 or 65, but it can still be edited.`);
+    else toast(`${file.name} loaded: ${lut.size}³, ${(lut.size ** 3).toLocaleString('en-US')} grid points.`);
+    setLut(lut, file.name);
+    store.put({ name: file.name, text, y: null });
+  } catch (e) { toast(e.message || String(e), true); }
+  document.body.classList.remove('busy');
+}
+
+/* ---------- edits, tables ---------- */
+function changed(save = true) {
+  S.tables = [0, 1, 2].map(c => C.buildDeltaTable(S.diag[c], S.orig[c], S.ctrl[c]));
+  S.editDiag = C.applyDeltas(S.diagRGB, S.tables, S.clamp, S.lut.size, true);
+  S.dirty = S.tables.some(Boolean);
+  drawCurves(); drawWedge(); updateUI();
+  if (S.l1 && save) refresh1D();
+  if (save) saveSoon();
+}
+const snap = () => ({ X: S.ctrl[0].x.slice(), oy: S.orig.map(k => k.y.slice()), cy: S.ctrl.map(k => k.y.slice()) });
+function pushUndo() { S.undo.push(snap()); if (S.undo.length > 200) S.undo.shift(); S.redo = []; }
+function restore(st, quiet) {
+  const X = Float64Array.from(st.X), same = X.length === S.ctrl[0].x.length;
+  S.orig = st.oy.map(y => ({ x: X, y: Float64Array.from(y) }));
+  S.ctrl = st.cy.map(y => ({ x: X, y: Float64Array.from(y) }));
+  if (!same) S.sel = S.ctrl.map(k => new Uint8Array(k.y.length));
+  quiet ? redraw() : changed();
+}
+function undo() { if (!S.undo.length) return; S.redo.push(snap()); restore(S.undo.pop()); }
+function redo() { if (!S.redo.length) return; S.undo.push(snap()); restore(S.redo.pop()); }
+
+const shown = c => S.vis[c] && (S.solo < 0 || S.solo === c);
+const editable = c => shown(c) && !S.lock[c];
+const clampY = v => Math.min(1, Math.max(0, v));
+function hasSel() { return S.sel.some((s, c) => editable(c) && s.some(Boolean)); }
+
+function weights() {
+  const R = S.fall;
+  return S.sel.map((s, c) => {
+    const n = s.length, w = new Float64Array(n);
+    if (!editable(c)) return w;
+    for (let i = 0; i < n; i++) if (s[i]) {
+      w[i] = 1;
+      for (let d = 1; d <= R; d++) {
+        const f = 0.5 * (1 + Math.cos(Math.PI * d / (R + 1)));
+        if (i - d >= 0) w[i - d] = Math.max(w[i - d], f);
+        if (i + d < n) w[i + d] = Math.max(w[i + d], f);
+      }
+    }
+    return w;
+  });
+}
+function nudge(dy, merge) {
+  if (!hasSel()) return toast('Select points first.');
+  if (!merge) pushUndo();
+  const W = weights();
+  W.forEach((w, c) => { for (let i = 0; i < w.length; i++) if (w[i]) S.ctrl[c].y[i] = clampY(S.ctrl[c].y[i] + dy * w[i]); });
+  changed();
+}
+function smooth() {
+  if (!hasSel()) return toast('Select the points you want to smooth first.');
+  pushUndo();
+  S.sel.forEach((s, c) => {
+    if (!editable(c)) return;
+    const { x, y } = S.ctrl[c], y0 = y.slice();
+    for (let i = 1; i < y.length - 1; i++) if (s[i]) {
+      const t = (x[i] - x[i - 1]) / (x[i + 1] - x[i - 1]);
+      const line = y0[i - 1] + (y0[i + 1] - y0[i - 1]) * t;
+      const avg = 0.25 * y0[i - 1] + 0.5 * y0[i] + 0.25 * y0[i + 1];
+      y[i] = clampY(0.5 * y0[i] + 0.25 * line + 0.25 * avg);
+    }
+  });
+  changed();
+}
+
+/* ---------- curve canvas (zoom, pan, inverse view) ---------- */
+const cv = $('cv'), ctx = cv.getContext('2d');
+let G = { w: 0, h: 0, l: 44, t: 12, r: 12, b: 30 };
+S.view = { x0: 0, x1: 1, y0: 0, y1: 1 };
+// screen axes: horizontal = value a, vertical = value b. Normal: a = input x, b = output y. Inverse view swaps them.
+const PW = () => G.w - G.l - G.r, PH = () => G.h - G.t - G.b;
+const sa = a => G.l + (a - S.view.x0) / (S.view.x1 - S.view.x0) * PW();
+const sb = b => G.h - G.b - (b - S.view.y0) / (S.view.y1 - S.view.y0) * PH();
+const ia = p => S.view.x0 + (p - G.l) / PW() * (S.view.x1 - S.view.x0);
+const ib = p => S.view.y0 + (G.h - G.b - p) / PH() * (S.view.y1 - S.view.y0);
+const scr = (x, y) => S.inv ? [sa(y), sb(x)] : [sa(x), sb(y)];
+let marquee = null, drag = null, pinch = null;
+const ptrs = new Map();
+
+function niceStep(span, px) { const raw = span / Math.max(2, px / 70), p = 10 ** Math.floor(Math.log10(raw)), m = raw / p; return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p; }
+function sizeCanvas(c) {
+  const r = c.getBoundingClientRect(), dpr = Math.min(window.devicePixelRatio || 1, 3);
+  if (c.width !== Math.round(r.width * dpr) || c.height !== Math.round(r.height * dpr)) { c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr); }
+  c.getContext('2d').setTransform(dpr, 0, 0, dpr, 0, 0);
+  return [r.width, r.height];
+}
+function drawCurves() {
+  if (!S.ctrl) return;
+  [G.w, G.h] = sizeCanvas(cv);
+  const small = G.w < 520, V = S.view;
+  G.l = small ? 46 : 58;
+  ctx.clearRect(0, 0, G.w, G.h);
+  ctx.fillStyle = '#181818'; ctx.fillRect(G.l, G.t, PW(), PH());
+  ctx.lineWidth = 1; ctx.font = '11px "IBM Plex Mono", monospace';
+  const dm = S.lut.domainMin[0], dM = S.lut.domainMax[0];
+  const fmtA = v => { const d = Math.max(0, -Math.floor(Math.log10(stA)) ); return S.inv ? v.toFixed(d) : (dm + v * (dM - dm)).toFixed(d); };
+  const fmtB = v => { const d = Math.max(0, -Math.floor(Math.log10(stB))); return S.inv ? (dm + v * (dM - dm)).toFixed(d) : v.toFixed(d); };
+  const stA = niceStep(V.x1 - V.x0, PW()), stB = niceStep(V.y1 - V.y0, PH());
+  for (let v = Math.ceil(V.x0 / stA) * stA; v <= V.x1 + 1e-12; v += stA) {
+    const p = Math.round(sa(v)) + .5; ctx.strokeStyle = '#2c2c2c'; ctx.beginPath(); ctx.moveTo(p, G.t); ctx.lineTo(p, G.h - G.b); ctx.stroke();
+    ctx.fillStyle = '#8a8a8a'; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillText(fmtA(v), p, G.h - G.b + 7);
+  }
+  for (let v = Math.ceil(V.y0 / stB) * stB; v <= V.y1 + 1e-12; v += stB) {
+    const p = Math.round(sb(v)) + .5; ctx.strokeStyle = '#2c2c2c'; ctx.beginPath(); ctx.moveTo(G.l, p); ctx.lineTo(G.w - G.r, p); ctx.stroke();
+    ctx.fillStyle = '#8a8a8a'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.fillText(fmtB(v), G.l - 6, p);
+  }
+  ctx.save(); ctx.beginPath(); ctx.rect(G.l, G.t, PW(), PH()); ctx.clip();
+  ctx.strokeStyle = '#444'; ctx.setLineDash([2, 4]);
+  ctx.beginPath(); ctx.moveTo(sa(-1), sb(-1)); ctx.lineTo(sa(2), sb(2)); ctx.stroke(); ctx.setLineDash([]);
+  // sample densely inside the visible input range
+  const xa = S.inv ? 0 : Math.max(0, V.x0), xb = S.inv ? 1 : Math.min(1, V.x1);
+  const steps = S.inv ? 2400 : Math.max(200, Math.round(PW()));
+  const order = [0, 1, 2].filter(shown);
+  const path = f => { ctx.beginPath(); for (let i = 0; i <= steps; i++) { const x = xa + (xb - xa) * i / steps, [X, Y] = scr(x, f(x)); i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y); } ctx.stroke(); };
+  for (const c of order) {
+    const fo = C.makePchip(S.orig[c].x, S.orig[c].y), fe = C.makePchip(S.ctrl[c].x, S.ctrl[c].y);
+    ctx.strokeStyle = COLS[c]; ctx.globalAlpha = .38; ctx.lineWidth = 1.2; ctx.setLineDash([4, 4]); path(fo);
+    ctx.setLineDash([]); ctx.globalAlpha = S.lock[c] ? .45 : 1; ctx.lineWidth = 2; path(fe);
+    ctx.globalAlpha = 1;
+  }
+  for (const c of order) {
+    const { x, y } = S.ctrl[c];
+    for (let i = 0; i < x.length; i++) {
+      const sel = S.sel[c][i] && editable(c), [X, Y] = scr(x[i], y[i]);
+      ctx.beginPath(); ctx.arc(X, Y, sel ? 6.5 : (S.lock[c] ? 3 : 4.5), 0, 7);
+      ctx.fillStyle = sel ? COLS[c] : '#181818'; ctx.fill();
+      ctx.lineWidth = sel ? 2 : 1.6; ctx.strokeStyle = sel ? '#fff' : (S.lock[c] ? '#777' : COLS[c]); ctx.stroke();
+    }
+  }
+  ctx.restore();
+  ctx.fillStyle = '#9b9b9b'; ctx.font = '12px "IBM Plex Sans", sans-serif'; ctx.textAlign = 'right'; ctx.textBaseline = 'top';
+  const zoomed = V.x1 - V.x0 < 0.999 || V.y1 - V.y0 < 0.999;
+  ctx.fillText((small ? (S.inv ? 'Inverse' : '') : (S.inv ? 'Inverse view · horizontal: output, vertical: input' : 'Horizontal: input, vertical: output')) + (zoomed ? ` · Zoom ${(1 / (V.x1 - V.x0)).toFixed(1)}×` : ''), G.w - G.r - 6, G.t + 6);
+  if (marquee) {
+    ctx.fillStyle = '#ffffff14'; ctx.strokeStyle = '#ddd'; ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
+    const x0 = Math.min(marquee.x0, marquee.x1), y0 = Math.min(marquee.y0, marquee.y1), w = Math.abs(marquee.x1 - marquee.x0), h = Math.abs(marquee.y1 - marquee.y0);
+    ctx.fillRect(x0, y0, w, h); ctx.strokeRect(x0 + .5, y0 + .5, w, h); ctx.setLineDash([]);
+  }
+}
+let raf = 0; const redraw = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; changed(false); }); };
+let rafV = 0; const redrawView = () => { if (!rafV) rafV = requestAnimationFrame(() => { rafV = 0; drawCurves(); }); };
+
+/* zoom helpers */
+function setView(x0, x1, y0, y1) {
+  const minSpan = 0.004;
+  if (x1 - x0 < minSpan) { const m = (x0 + x1) / 2; x0 = m - minSpan / 2; x1 = m + minSpan / 2; }
+  if (y1 - y0 < minSpan) { const m = (y0 + y1) / 2; y0 = m - minSpan / 2; y1 = m + minSpan / 2; }
+  const lim = (a, b) => { const s = Math.min(b - a, 1.2); if (a < -0.1) { a = -0.1; b = a + s; } if (b > 1.1) { b = 1.1; a = b - s; } return [a, b]; };
+  [x0, x1] = lim(x0, x1); [y0, y1] = lim(y0, y1);
+  S.view = { x0, x1, y0, y1 }; redrawView();
+}
+function zoomAt(px_, py_, fx, fy) {
+  const a = ia(px_), b = ib(py_), V = S.view;
+  setView(a - (a - V.x0) * fx, a + (V.x1 - a) * fx, b - (b - V.y0) * fy, b + (V.y1 - b) * fy);
+}
+function zoomTo(lo, hi) { // input range lo..hi, fit output range
+  let ymin = Infinity, ymax = -Infinity;
+  for (const c of [0, 1, 2].filter(shown)) {
+    const fe = C.makePchip(S.ctrl[c].x, S.ctrl[c].y), fo = C.makePchip(S.orig[c].x, S.orig[c].y);
+    for (let i = 0; i <= 200; i++) { const x = lo + (hi - lo) * i / 200; for (const v of [fe(x), fo(x)]) { ymin = Math.min(ymin, v); ymax = Math.max(ymax, v); } }
+  }
+  if (!isFinite(ymin)) { ymin = 0; ymax = 1; }
+  const pad = Math.max(0.004, (ymax - ymin) * 0.08);
+  if (S.inv) setView(ymin - pad, ymax + pad, lo, hi); else setView(lo, hi, ymin - pad, ymax + pad);
+}
+const ZONES = { all: [0, 1], sh: [0, 0.35], mid: [0.3, 0.7], hi: [0.65, 1] };
+$('zoomBar').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const z = b.dataset.z;
+  if (z === 'in' || z === 'out') { const f = z === 'in' ? 0.6 : 1 / 0.6; zoomAt(G.l + PW() / 2, G.t + PH() / 2, f, f); }
+  else if (z === 'all') setView(0, 1, 0, 1);
+  else zoomTo(...ZONES[z]);
+};
+cv.addEventListener('wheel', e => {
+  e.preventDefault();
+  const r = cv.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  if (e.ctrlKey || e.metaKey) { const f = Math.exp(e.deltaY * 0.01); zoomAt(mx, my, f, f); }
+  else if (e.altKey) { const f = Math.exp(e.deltaY * 0.004); zoomAt(mx, my, f, f); }
+  else { // two-finger scroll pans
+    const V = S.view, dx = e.deltaX / PW() * (V.x1 - V.x0), dy = -e.deltaY / PH() * (V.y1 - V.y0);
+    setView(V.x0 + dx, V.x1 + dx, V.y0 + dy, V.y1 + dy);
+  }
+}, { passive: false });
+
+function hit(mx, my, touch) {
+  const R = touch ? 24 : 12; let best = null, bd = R * R;
+  for (let c = 0; c < 3; c++) if (editable(c)) {
+    const { x, y } = S.ctrl[c];
+    for (let i = 0; i < x.length; i++) {
+      const [X, Y] = scr(x[i], y[i]), d = (X - mx) ** 2 + (Y - my) ** 2;
+      if (d < bd || (d === bd && best && S.sel[c][i] && !S.sel[best.c][best.i])) { bd = d; best = { c, i }; }
+    }
+  }
+  return best;
+}
+const clearSel = () => S.sel.forEach(s => s.fill(0));
+function setPoint(c, i, v) {
+  const cs = S.link ? [0, 1, 2].filter(editable) : [c];
+  for (const k of cs) if (i < S.sel[k].length) S.sel[k][i] = v;
+}
+let lastTap = { t: 0, x: 0, y: 0 };
+cv.addEventListener('pointerdown', e => {
+  if (!S.ctrl) return;
+  cv.setPointerCapture(e.pointerId);
+  const r = cv.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  ptrs.set(e.pointerId, { x: mx, y: my });
+  if (ptrs.size === 2) { // second finger: switch to pinch/pan, cancel edit
+    if (drag && drag.moved) restore(drag.start, true);
+    drag = null; marquee = null;
+    const [p1, p2] = [...ptrs.values()];
+    pinch = { d: Math.hypot(p1.x - p2.x, p1.y - p2.y), cx: (p1.x + p2.x) / 2, cy: (p1.y + p2.y) / 2, v: { ...S.view } };
+    drawCurves(); return;
+  }
+  if (ptrs.size > 2) return;
+  if (e.button === 1 || (e.button === 0 && e.altKey && !hit(mx, my, false))) { pinch = { pan: true, x: mx, y: my, v: { ...S.view } }; return; }
+  const additive = e.shiftKey || e.metaKey || e.ctrlKey || S.add;
+  const h = hit(mx, my, e.pointerType !== 'mouse');
+  if (h) {
+    const was = S.sel[h.c][h.i];
+    if (additive && was && (e.shiftKey || e.metaKey || e.ctrlKey)) { setPoint(h.c, h.i, 0); drawCurves(); updateUI(); return; }
+    if (!was && !additive) clearSel();
+    setPoint(h.c, h.i, 1);
+    if (S.dragOk) drag = { x0: mx, y0: my, start: snap(), W: weights(), moved: false };
+  } else {
+    const now = performance.now();
+    if (e.pointerType !== 'mouse' && now - lastTap.t < 350 && Math.hypot(mx - lastTap.x, my - lastTap.y) < 30) { lastTap.t = 0; insertAt(S.inv ? ib(my) : ia(mx)); return; }
+    lastTap = { t: now, x: mx, y: my };
+    marquee = { x0: mx, y0: my, x1: mx, y1: my, keep: additive ? S.sel.map(s => s.slice()) : null };
+  }
+  drawCurves(); updateUI();
+});
+cv.addEventListener('pointermove', e => {
+  if (!ptrs.has(e.pointerId)) return;
+  const r = cv.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  ptrs.set(e.pointerId, { x: mx, y: my });
+  if (pinch) {
+    const V = pinch.v, sx = (V.x1 - V.x0) / PW(), sy = (V.y1 - V.y0) / PH();
+    if (pinch.pan) { const dx = (mx - pinch.x) * sx, dy = (my - pinch.y) * sy; setView(V.x0 - dx, V.x1 - dx, V.y0 + dy, V.y1 + dy); return; }
+    if (ptrs.size < 2) return;
+    const [p1, p2] = [...ptrs.values()], d = Math.hypot(p1.x - p2.x, p1.y - p2.y), cx = (p1.x + p2.x) / 2, cy = (p1.y + p2.y) / 2;
+    const f = pinch.d / Math.max(10, d);
+    const a = V.x0 + (pinch.cx - G.l) * sx, b = V.y0 + (G.h - G.b - pinch.cy) * sy;
+    const na = a - (cx - pinch.cx) * sx * f, nb = b + (cy - pinch.cy) * sy * f;
+    setView(na - (a - V.x0) * f, na + (V.x1 - a) * f, nb - (b - V.y0) * f, nb + (V.y1 - b) * f);
+    return;
+  }
+  if (drag) {
+    const fine = S.fine || e.altKey ? 0.2 : 1;
+    const dpx = S.inv ? (mx - drag.x0) : -(my - drag.y0);
+    if (!drag.moved && Math.abs(dpx) < 2) return;
+    drag.moved = true;
+    const dy = dpx / (S.inv ? PW() : PH()) * (S.inv ? S.view.x1 - S.view.x0 : S.view.y1 - S.view.y0) * fine;
+    drag.W.forEach((w, c) => { for (let i = 0; i < w.length; i++) if (w[i]) S.ctrl[c].y[i] = clampY(drag.start.cy[c][i] + dy * w[i]); });
+    redraw();
+  } else if (marquee) {
+    marquee.x1 = mx; marquee.y1 = my;
+    const L = Math.min(marquee.x0, mx), Rr = Math.max(marquee.x0, mx), T = Math.min(marquee.y0, my), B = Math.max(marquee.y0, my);
+    for (let c = 0; c < 3; c++) {
+      const { x, y } = S.ctrl[c];
+      for (let i = 0; i < x.length; i++) {
+        const [X, Y] = scr(x[i], y[i]);
+        const inside = editable(c) && X >= L && X <= Rr && Y >= T && Y <= B;
+        S.sel[c][i] = (marquee.keep ? marquee.keep[c][i] : 0) || inside ? 1 : 0;
+      }
+    }
+    drawCurves(); updateUI();
+  }
+});
+function endPtr(e) {
+  ptrs.delete(e.pointerId);
+  if (pinch) { if (ptrs.size === 0) pinch = null; return; }
+  if (drag) { if (drag.moved) { S.undo.push(drag.start); S.redo = []; if (S.undo.length > 200) S.undo.shift(); changed(); } drag = null; }
+  if (marquee) {
+    if (Math.abs(marquee.x1 - marquee.x0) < 4 && Math.abs(marquee.y1 - marquee.y0) < 4 && !marquee.keep) clearSel();
+    marquee = null; drawCurves(); updateUI();
+  }
+}
+cv.addEventListener('pointerup', endPtr); cv.addEventListener('pointercancel', endPtr);
+cv.addEventListener('dblclick', e => {
+  const r = cv.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  if (!hit(mx, my, false)) insertAt(S.inv ? ib(my) : ia(mx));
+});
+
+/* insert / delete control points (shared x for all channels) */
+const MAXPTS = 64;
+function insertAt(x) {
+  if (!(x > 0 && x < 1)) return;
+  const X = S.ctrl[0].x;
+  if (X.length >= MAXPTS) return toast(`At most ${MAXPTS} control points.`);
+  let k = 0; while (X[k] < x) k++;
+  if (Math.min(x - X[k - 1], X[k] - x) < 0.002) return toast('Too close to the next point. Zoom in further or tap a little to the side.');
+  pushUndo();
+  const nx = Float64Array.from([...X.slice(0, k), x, ...X.slice(k)]);
+  for (let c = 0; c < 3; c++) {
+    const fo = C.makePchip(S.orig[c].x, S.orig[c].y), fe = C.makePchip(S.ctrl[c].x, S.ctrl[c].y);
+    const oy = S.orig[c].y, cy = S.ctrl[c].y;
+    S.orig[c] = { x: nx, y: Float64Array.from([...oy.slice(0, k), fo(x), ...oy.slice(k)]) };
+    S.ctrl[c] = { x: nx, y: Float64Array.from([...cy.slice(0, k), fe(x), ...cy.slice(k)]) };
+  }
+  S.sel = S.ctrl.map(q => new Uint8Array(q.y.length));
+  for (let c = 0; c < 3; c++) if (editable(c)) S.sel[c][k] = 1;
+  changed(); toast(`Point inserted at input ${x.toFixed(4)}. Now ${nx.length} points.`);
+}
+function deleteSelected() {
+  const n = S.ctrl[0].x.length, kill = new Set();
+  S.sel.forEach((s, c) => { if (editable(c)) s.forEach((v, i) => { if (v && i > 0 && i < n - 1) kill.add(i); }); });
+  if (!kill.size) return toast('Select points first. The first and last points always stay.');
+  if (n - kill.size < 4) return toast('At least 4 points must remain.');
+  pushUndo();
+  const keep = i => !kill.has(i), nx = S.ctrl[0].x.filter((_, i) => keep(i));
+  for (let c = 0; c < 3; c++) {
+    S.orig[c] = { x: nx, y: S.orig[c].y.filter((_, i) => keep(i)) };
+    S.ctrl[c] = { x: nx, y: S.ctrl[c].y.filter((_, i) => keep(i)) };
+  }
+  S.sel = S.ctrl.map(q => new Uint8Array(q.y.length));
+  changed(); toast(`${kill.size} point${kill.size > 1 ? 's' : ''} deleted.`);
+}
+$('delPt').onclick = deleteSelected;
+$('invView').onclick = () => {
+  S.inv = !S.inv; const V = S.view;
+  S.view = { x0: V.y0, x1: V.y1, y0: V.x0, y1: V.x1 };
+  updateUI(); drawCurves(); if (S.l1) drawL1();
+};
+
+/* ---------- wedge preview ---------- */
+const wv = $('wv'), wx = wv.getContext('2d');
+function inputFor(mode, u) {
+  // returns [normalised LUT input 0..1, label info]
+  if (mode === 'lin') return u;
+  const stops = -8 + 14 * u, lin = 0.18 * 2 ** stops;
+  const enc = mode === 'cin' ? C.linToCineon(lin) : C.linToLogC3(lin);
+  const dm = S.lut.domainMin[0], dM = S.lut.domainMax[0];
+  return Math.min(1, Math.max(0, (enc - dm) / (dM - dm)));
+}
+function evalDiag(arr, t) {
+  const N = S.lut.size, p = Math.min(Math.max(t, 0), 1) * (N - 1), i = Math.min(N - 2, p | 0), f = p - i;
+  return [0, 1, 2].map(c => arr[i * 3 + c] + (arr[(i + 1) * 3 + c] - arr[i * 3 + c]) * f);
+}
+function drawWedge() {
+  if (!S.lut) return;
+  const [W, H] = sizeCanvas(wv), before = S.cmp !== S.hold;
+  const arr = before ? S.diagRGB : S.editDiag;
+  const rampH = 58, stepY = 62, stepH = 40, lab = 108;
+  wx.clearRect(0, 0, W, H);
+  const cols = Math.max(2, Math.round(W));
+  const img = wx.createImageData(cols, 1);
+  const to8 = v => Math.round(Math.min(1, Math.max(0, v)) * 255);
+  for (let i = 0; i < cols; i++) {
+    const rgb = evalDiag(arr, inputFor(S.mode, i / (cols - 1)));
+    img.data[i * 4] = to8(rgb[0]); img.data[i * 4 + 1] = to8(rgb[1]); img.data[i * 4 + 2] = to8(rgb[2]); img.data[i * 4 + 3] = 255;
+  }
+  const tmp = document.createElement('canvas'); tmp.width = cols; tmp.height = 1; tmp.getContext('2d').putImageData(img, 0, 0);
+  wx.imageSmoothingEnabled = true; wx.drawImage(tmp, 0, 0, W, rampH);
+  const n = S.mode === 'lin' ? 21 : 15;
+  for (let k = 0; k < n; k++) {
+    const u = S.mode === 'lin' ? k / (n - 1) : k / 14;
+    const rgb = evalDiag(arr, inputFor(S.mode, u)).map(to8);
+    const x0 = Math.round(k * W / n), x1 = Math.round((k + 1) * W / n);
+    wx.fillStyle = `rgb(${rgb})`; wx.fillRect(x0, stepY, x1 - x0, stepH);
+  }
+  wx.fillStyle = '#9b9b9b'; wx.font = '11px "IBM Plex Mono", monospace'; wx.textBaseline = 'top'; wx.textAlign = 'center';
+  const every = W < 520 ? 2 : 1;
+  for (let k = 0; k < n; k += (S.mode === 'lin' ? (W < 520 ? 5 : 2) : every)) {
+    const cx = (k + .5) * W / n;
+    const t = S.mode === 'lin' ? (k / (n - 1)).toFixed(2) : (k - 8 === 0 ? '18%' : (k - 8 > 0 ? '+' : '') + (k - 8));
+    wx.fillText(t, Math.min(W - 14, Math.max(14, cx)), lab);
+  }
+  wx.font = '600 12px "IBM Plex Sans", sans-serif'; wx.textAlign = 'left'; wx.textBaseline = 'top';
+  const tag = before ? 'Before (original)' : (S.dirty ? 'After' : 'Unchanged');
+  const tw = wx.measureText(tag).width + 14;
+  wx.fillStyle = '#000a'; wx.fillRect(6, 6, tw, 20); wx.fillStyle = '#fff'; wx.fillText(tag, 13, 10);
+}
+const holdOn = e => { e.preventDefault(); S.hold = true; drawWedge(); }, holdOff = () => { if (S.hold) { S.hold = false; drawWedge(); } };
+for (const el of [wv, $('hold')]) {
+  el.addEventListener('pointerdown', holdOn); el.addEventListener('pointerup', holdOff);
+  el.addEventListener('pointercancel', holdOff); el.addEventListener('pointerleave', holdOff);
+  el.addEventListener('contextmenu', e => e.preventDefault());
+}
+$('cmp').onclick = () => { S.cmp = !S.cmp; $('cmp').classList.toggle('on', S.cmp); $('cmp').setAttribute('aria-pressed', S.cmp); drawWedge(); };
+$('wmode').onclick = e => { const b = e.target.closest('button'); if (!b) return; S.mode = b.dataset.m; for (const x of $('wmode').children) x.classList.toggle('on', x === b); drawWedge(); prefs.save(); };
+
+/* ---------- panel ---------- */
+const ICON = {
+  eye: '<svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
+  lock: '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
+  solo: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>'
+};
+$('chans').innerHTML = [0, 1, 2].map(c => `<div class="chan"><span class="nm"><i style="background:${COLS[c]}"></i>${NAMES[c]}</span>
+<button data-a="vis" data-c="${c}" aria-label="Show ${NAMES[c]}">${ICON.eye}</button>
+<button data-a="lock" data-c="${c}" aria-label="Lock ${NAMES[c]}">${ICON.lock}</button>
+<button data-a="solo" data-c="${c}" aria-label="Solo ${NAMES[c]}">${ICON.solo}</button></div>`).join('');
+$('chans').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const c = +b.dataset.c, a = b.dataset.a;
+  if (a === 'vis') S.vis[c] = S.vis[c] ? 0 : 1;
+  if (a === 'lock') S.lock[c] = S.lock[c] ? 0 : 1;
+  if (a === 'solo') S.solo = S.solo === c ? -1 : c;
+  drawCurves(); updateUI(); prefs.save();
+};
+function updateUI() {
+  for (const b of $('chans').querySelectorAll('button')) {
+    const c = +b.dataset.c, a = b.dataset.a;
+    const on = a === 'vis' ? S.vis[c] : a === 'lock' ? S.lock[c] : S.solo === c;
+    b.classList.toggle('on', !!on); b.setAttribute('aria-pressed', !!on);
+  }
+  for (const [id, v] of [['link', S.link], ['fine', S.fine], ['addSel', S.add], ['dragOk', S.dragOk], ['invView', S.inv]]) { $(id).classList.toggle('on', v); $(id).setAttribute('aria-pressed', v); }
+  $('link').textContent = S.link ? 'On' : 'Off';
+  $('dragOk').textContent = S.dragOk ? 'Drag: on' : 'Drag: off';
+  $('mover').querySelector('[data-m="1"]').textContent = S.inv ? '▶' : '▲'; $('mover').querySelector('[data-m="-1"]').textContent = S.inv ? '◀' : '▼';
+  $('mover').classList.toggle('idle', !hasSel());
+  $('undo').disabled = !S.undo.length; $('redo').disabled = !S.redo.length;
+  // readout
+  const picks = [];
+  S.sel.forEach((s, c) => { if (editable(c)) s.forEach((v, i) => v && picks.push([c, i])); });
+  const ro = $('readout'), yv = $('yval');
+  if (!S.ctrl) return;
+  if (!picks.length) {
+    ro.textContent = S.dirty ? 'Curves edited. Tap a point or drag a box to keep adjusting.' : 'Tap a point or drag a box to select control points.';
+    yv.value = ''; yv.disabled = true; $('ylab').textContent = ''; return;
+  }
+  const sameIdx = picks.every(p => p[1] === picks[0][1]);
+  const dm = S.lut.domainMin[0], dM = S.lut.domainMax[0];
+  if (sameIdx) {
+    const i = picks[0][1], x = S.ctrl[picks[0][0]].x[i];
+    ro.innerHTML = `<span>Input <b>${(dm + x * (dM - dm)).toFixed(4)}</b></span>` + picks.map(([c]) => {
+      const y = S.ctrl[c].y[i], d = y - S.orig[c].y[i];
+      return `<span style="color:${COLS[c]}">${NAMES[c][0]} <b>${y.toFixed(4)}</b> (${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(4)})</span>`;
+    }).join('');
+  } else ro.innerHTML = `<span><b>${picks.length}</b> points selected</span><span>Falloff ${S.fall}</span>`;
+  if (picks.length === 1 || (sameIdx && picks.every(([c]) => Math.abs(S.ctrl[c].y[picks[0][1]] - S.ctrl[picks[0][0]].y[picks[0][1]]) < 1e-9))) {
+    yv.disabled = false; if (document.activeElement !== yv) yv.value = S.ctrl[picks[0][0]].y[picks[0][1]].toFixed(4);
+    $('ylab').textContent = picks.length === 1 ? NAMES[picks[0][0]] : 'equal';
+  } else { yv.disabled = true; yv.value = ''; $('ylab').textContent = 'single point only'; }
+}
+$('yval').addEventListener('change', () => {
+  const v = parseFloat($('yval').value.replace(',', '.')); if (!isFinite(v)) return updateUI();
+  const picks = []; S.sel.forEach((s, c) => { if (editable(c)) s.forEach((on, i) => on && picks.push([c, i])); });
+  if (!picks.length) return;
+  const [c0, i0] = picks[0], dy = clampY(v) - S.ctrl[c0].y[i0];
+  nudge(dy);
+});
+$('link').onclick = () => { S.link = !S.link; updateUI(); prefs.save(); };
+$('fine').onclick = () => { S.fine = !S.fine; updateUI(); prefs.save(); };
+$('addSel').onclick = () => { S.add = !S.add; updateUI(); };
+$('fall').oninput = e => { S.fall = +e.target.value; $('fallO').textContent = S.fall; updateUI(); prefs.save(); };
+/* mover buttons with press-and-hold repeat; one undo step per press */
+{
+  let timer = 0, held = null;
+  const step = () => +$('stepSel').value;
+  const stop = () => { clearTimeout(timer); timer = 0; held = null; };
+  for (const b of $('mover').querySelectorAll('button')) {
+    b.addEventListener('pointerdown', e => {
+      e.preventDefault(); if (!hasSel()) return toast('First tap one or more points on the curve.');
+      const dir = +b.dataset.m; held = b; nudge(dir * step());
+      let n = 0; const rep = () => { if (held !== b) return; n++; nudge(dir * step() * (n > 15 ? 4 : 1), true); timer = setTimeout(rep, n > 6 ? 45 : 110); };
+      timer = setTimeout(rep, 380);
+    });
+    for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(ev, stop);
+    b.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (hasSel()) nudge(+b.dataset.m * step()); } });
+  }
+}
+$('dragOk').onclick = () => { S.dragOk = !S.dragOk; updateUI(); prefs.save(); toast(S.dragOk ? 'Drag is on: points can be moved directly with mouse or finger.' : 'Drag is off: move points only with ▲ ▼.'); };
+$('smooth').onclick = smooth;
+$('selAll').onclick = () => { S.sel.forEach((s, c) => s.fill(editable(c) ? 1 : 0)); drawCurves(); updateUI(); };
+$('undo').onclick = undo; $('redo').onclick = redo;
+$('reset').onclick = () => {
+  const cur = snap();
+  if (!S.dirty && cur.X.length === S.source.X.length && !S.l1) return toast('Everything already matches the source.');
+  pushUndo(); restore(S.source);
+  S.sel = S.ctrl.map(k => new Uint8Array(k.y.length));
+  S.l1 = null; $('l1box').hidden = true; setView(0, 1, 0, 1); drawCurves(); updateUI();
+  toast('Everything reset to the source LUT. Undo brings your edits back.');
+};
+
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  if ($('dlg').classList.contains('show')) { if (e.key === 'Escape') $('dlgNo').click(); return; }
+  const mod = e.metaKey || e.ctrlKey;
+  if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
+  else if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); $('selAll').click(); }
+  else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { if (hasSel()) { e.preventDefault(); nudge((e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 0.01 : 0.001)); } }
+  else if (e.key === 'Escape') { clearSel(); drawCurves(); updateUI(); }
+  else if (e.key === 's' && !mod) $('smooth').click();
+});
+
+
+/* ---------- 1D LUT: merge, convert, invertibility ---------- */
+S.l1 = null;
+function isMerged() { const a = S.ctrl[0].y; return S.ctrl.every(k => k.y.every((v, i) => Math.abs(v - a[i]) < 1e-12)); }
+$('merge').onclick = () => {
+  if (isMerged()) return toast('The three curves are already identical.');
+  // how unevenly were the channels edited?
+  const ed = S.ctrl.map((k, c) => k.y.reduce((a, v, i) => Math.max(a, Math.abs(v - S.orig[c].y[i])), 0));
+  const maxC = ed.indexOf(Math.max(...ed)), spread = Math.max(...ed) - Math.min(...ed);
+  pushUndo();
+  const n = S.ctrl[0].y.length;
+  for (let i = 0; i < n; i++) { const m = (S.ctrl[0].y[i] + S.ctrl[1].y[i] + S.ctrl[2].y[i]) / 3; for (const k of S.ctrl) k.y[i] = m; }
+  changed();
+  toast(spread > 0.002 ? `Merged into the average of the three curves. Note: ${NAMES[maxC]} was edited more than the others, so its edit is now reduced to about a third. To keep an edit at full strength, edit with Link RGB on. Undo restores the separate curves.` : 'Red, green and blue averaged into one curve. Undo restores the separate curves.');
+};
+function editedCurves() {
+  const N = S.lut.size, cs = [0, 1, 2].map(c => Float64Array.from({ length: N }, (_, i) => S.editDiag[i * 3 + c]));
+  if (!isMerged()) return { curves: cs, merged: false };
+  return { curves: [Float64Array.from({ length: N }, (_, i) => (cs[0][i] + cs[1][i] + cs[2][i]) / 3)], merged: true };
+}
+function refresh1D() { // keep the 1D LUT in sync with the edited curves
+  const L = S.l1, { curves, merged } = editedCurves();
+  L.cols = C.curvesTo1D(curves, L.size); L.merged = merged;
+  if (L.before) { L.before = null; L.fixInfo = null; $('unfix').hidden = true; }
+  l1status(); drawL1();
+}
+$('to1d').onclick = () => {
+  const size = +$('size1d').value, { curves, merged } = editedCurves();
+  const cols = C.curvesTo1D(curves, size);
+  S.l1 = { cols, before: null, merged, size, stale: false, checked: null };
+  $('l1box').hidden = false; $('unfix').hidden = true;
+  l1status(); drawL1();
+  toast(merged ? `1D LUT with ${size} values created from the merged, edited curve. It follows further edits automatically.` : `1D LUT with ${size} values created from the edited curves (three separate channels, not merged). It follows further edits automatically.`);
+};
+const inMin = () => S.lut.domainMin[0], inMax = () => S.lut.domainMax[0];
+function badRanges(bad, n) {
+  if (!bad.length) return '';
+  const rs = []; let a = bad[0], b = bad[0];
+  for (let k = 1; k <= bad.length; k++) { if (k < bad.length && bad[k] === b + 1) { b = bad[k]; continue; } rs.push([a - 1, b]); if (k < bad.length) a = b = bad[k]; }
+  const f = i => (inMin() + i / (n - 1) * (inMax() - inMin())).toFixed(3);
+  return rs.slice(0, 4).map(([x, y]) => `${f(x)}–${f(y)}`).join(', ') + (rs.length > 4 ? ` and ${rs.length - 4} more` : '');
+}
+function l1status() {
+  const L = S.l1; if (!L) return;
+  const chans = L.merged ? [0] : [0, 1, 2];
+  let html = `${L.size} values · ${L.merged ? 'one merged curve' : 'three channels'}`;
+  if (L.checked) {
+    const res = chans.map(c => [c, C.checkInvertible(L.cols[c])]);
+    const bad = res.filter(([, r]) => !r.ok);
+    html += '<br>' + (bad.length ? `<span class="warn">Not invertible:</span> ` + bad.map(([c, r]) => `${L.merged ? 'Curve' : NAMES[c]}: ${r.bad.length} flat or falling steps at ${badRanges(r.bad, L.size)}`).join('; ')
+      : `<span class="ok">Invertible.</span> Strictly ${res[0][1].increasing ? 'increasing' : 'decreasing'}, smallest slope ${Math.min(...res.map(([, r]) => r.minStep * (L.size - 1))).toFixed(4)}.`);
+    if (L.fixInfo) html += `<br>Correction: max. change ${L.fixInfo.max.toFixed(5)}, ${L.fixInfo.changed} of ${L.size} values adjusted.`;
+  }
+  $('l1info').innerHTML = html;
+  $('exinv').disabled = !(L.checked && chans.every(c => C.checkInvertible(L.cols[c]).ok));
+}
+function drawL1() {
+  const L = S.l1; if (!L) return;
+  const c = $('l1cv'), k = c.getContext('2d'), [W, H] = sizeCanvas(c), p = 8;
+  k.clearRect(0, 0, W, H); k.fillStyle = '#181818'; k.fillRect(0, 0, W, H);
+  k.strokeStyle = '#333'; k.beginPath(); k.moveTo(p, H - p); k.lineTo(W - p, p); k.stroke();
+  const X = i => p + i / (L.size - 1) * (W - 2 * p), Y = v => H - p - v * (H - 2 * p);
+  const chans = L.merged ? [0] : [0, 1, 2], step = Math.max(1, Math.floor(L.size / W / 2));
+  const line = (col, color, alpha, dash) => { k.globalAlpha = alpha; k.strokeStyle = color; k.setLineDash(dash || []); k.lineWidth = 1.6; k.beginPath(); for (let i = 0; i < L.size; i += step) i ? k.lineTo(X(i), Y(col[i])) : k.moveTo(X(i), Y(col[i])); k.lineTo(X(L.size - 1), Y(col[L.size - 1])); k.stroke(); k.setLineDash([]); k.globalAlpha = 1; };
+  for (const ch of chans) {
+    const color = L.merged ? '#e8e8e8' : COLS[ch];
+    if (L.before) line(L.before[ch], color, .4, [3, 3]);
+    line(L.cols[ch], color, 1);
+    if (L.checked) { const r = C.checkInvertible(L.cols[ch]); k.fillStyle = '#ff5f57'; for (const i of r.bad) k.fillRect(X(i) - 1, H - p - 3, 2, 3); }
+    if (L.before) { k.fillStyle = '#ffd400'; for (let i = 0; i < L.size; i += step) if (Math.abs(L.cols[ch][i] - L.before[ch][i]) > 1e-6) k.fillRect(X(i) - 1, H - 5, 2, 4); }
+  }
+}
+function confirmDlg(html) {
+  return new Promise(res => {
+    $('dlgB').innerHTML = html; $('dlg').classList.add('show'); $('dlgYes').focus();
+    const done = v => { $('dlg').classList.remove('show'); $('dlgYes').onclick = $('dlgNo').onclick = null; res(v); };
+    $('dlgYes').onclick = () => done(true); $('dlgNo').onclick = () => done(false);
+  });
+}
+$('inv').onclick = async () => {
+  const L = S.l1; if (!L) return;
+  L.checked = true; l1status(); drawL1();
+  const chans = L.merged ? [0] : [0, 1, 2];
+  const bad = chans.map(c => [c, C.checkInvertible(L.cols[c])]).filter(([, r]) => !r.ok);
+  if (!bad.length) return toast('The 1D LUT is invertible.');
+  const list = bad.map(([c, r]) => `<li>${L.merged ? 'Merged curve' : NAMES[c]}: ${r.bad.length} steps not strictly monotonic, at input ${badRanges(r.bad, L.size)}</li>`).join('');
+  const ok = await confirmDlg(`<p>An inverse needs a strictly monotonic curve. These spots prevent that:</p><ul style="margin:0 0 10px;padding-left:20px;color:#cfcfcf">${list}</ul><p>Adjust the curve as little and as smoothly as possible so it becomes invertible? The rest of the curve stays unchanged.</p>`);
+  if (!ok) return toast('No correction made.');
+  L.before = L.cols.map(c => c.slice());
+  let max = 0, changedN = 0;
+  for (const [c] of bad) {
+    const f = C.makeInvertible(L.cols[c], { minSlope: 0.01 });
+    if (L.merged) { L.cols[0] = f.col; L.cols[1] = f.col.slice(); L.cols[2] = f.col.slice(); } else L.cols[c] = f.col;
+    max = Math.max(max, f.maxChange); changedN = Math.max(changedN, f.changed);
+  }
+  L.fixInfo = { max, changed: changedN }; $('unfix').hidden = false;
+  l1status(); drawL1(); toast(`Made invertible. Largest change ${max.toFixed(5)}.`);
+};
+$('unfix').onclick = () => { const L = S.l1; if (!L || !L.before) return; L.cols = L.before; L.before = null; L.fixInfo = null; $('unfix').hidden = true; l1status(); drawL1(); };
+function header1D(extra) {
+  const cm = S.lut.header.filter(h => h.trim().startsWith('#'));
+  return cm.concat(extra.map(e => '# ' + e));
+}
+$('ex1d').onclick = () => {
+  const L = S.l1; if (!L) return;
+  const txt = C.write1D(L.cols, { header: header1D([`1D LUT from the grey axis${L.merged ? ' (RGB merged)' : ''}${L.fixInfo ? ', made invertible' : ''}`]), decimals: S.lut.decimals, eol: S.lut.eol, domainMin: S.lut.domainMin, domainMax: S.lut.domainMax });
+  saveText(baseName() + '_1D.cube', txt);
+};
+$('exinv').onclick = () => {
+  const L = S.l1; if (!L) return;
+  const span = inMax() - inMin();
+  const inv = L.cols.map(c => C.invert1D(c, L.size, 0, 1).map(v => inMin() + v * span));
+  const txt = C.write1D(inv, { header: header1D(['Inverse of the 1D LUT (input 0-1 = output of the forward LUT)']), decimals: S.lut.decimals, eol: S.lut.eol });
+  saveText(baseName() + '_1D_inverse.cube', txt);
+};
+
+/* ---------- open / export ---------- */
+$('open').onclick = () => $('fileIn').click();
+$('fileIn').onchange = e => { openFile(e.target.files[0]); e.target.value = ''; };
+let dragDepth = 0;
+addEventListener('dragenter', e => { e.preventDefault(); dragDepth++; $('drop').classList.add('show'); });
+addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; $('drop').classList.remove('show'); } });
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', e => { e.preventDefault(); dragDepth = 0; $('drop').classList.remove('show'); openFile(e.dataTransfer.files[0]); });
+
+let downloads = null;
+if (window.claude && typeof window.claude.use === 'function') window.claude.use('downloads').then(d => { downloads = d; }).catch(() => {});
+const inArtifact = !!(window.claude && window.claude.use);
+
+function baseName() { return (S.name || 'LUT').replace(/\.cube$/i, ''); }
+async function saveText(name, text) {
+  const bytes = new TextEncoder().encode(text);
+  try {
+    if (inArtifact) {
+      if (!downloads) throw new Error('Saving is not available in this view. Open the page in a browser on claude.ai.');
+      try {
+        await downloads.save({ filename: name, data: new Blob([bytes]) });
+        toast(`${name} saved.`);
+      } catch (err) {
+        if (!err || (err.code !== 'rejected_extension' && err.code !== 'extension_not_enabled')) throw err;
+        const zip = await C.zipOne(name, bytes);
+        await downloads.save({ filename: name.replace(/\.cube$/i, '') + '.zip', data: zip });
+        toast(`The Claude viewer does not allow .cube downloads, so ${name} was saved inside a ZIP. The installed app saves .cube directly.`);
+      }
+    } else {
+      const blob = new Blob([bytes], { type: 'application/octet-stream' });
+      const file = new File([blob], name, { type: 'application/octet-stream' });
+      if (/iPad|iPhone|iPod/.test(navigator.userAgent) && navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file] });
+      } else {
+        const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+        document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      }
+      toast(`${name} exported (${(bytes.length / 1048576).toFixed(1)} MB).`);
+    }
+  } catch (e) {
+    const code = e && e.code;
+    if (code === 'declined' || (e && e.name === 'AbortError')) toast('Export cancelled.');
+    else toast((e && e.message) || 'Export failed.', true);
+  }
+}
+$('export').onclick = async () => {
+  if (!S.lut) return;
+  const btn = $('export'); btn.disabled = true; btn.textContent = 'Computing …';
+  await new Promise(r => setTimeout(r, 30));
+  const grid = C.applyDeltas(S.lut.data, S.tables, S.clamp, S.lut.size, false);
+  await saveText(baseName() + (S.dirty ? '_edit' : '') + '.cube', C.writeCube(S.lut, grid));
+  btn.disabled = false; btn.textContent = 'Export';
+};
+
+/* ---------- toast ---------- */
+let tt = 0;
+function toast(msg, err) { const t = $('toast'); t.textContent = msg; t.className = 'toast show' + (err ? ' err' : ''); clearTimeout(tt); tt = setTimeout(() => t.className = 'toast', err ? 6500 : 4200); }
+
+/* ---------- persistence (IndexedDB for the LUT, localStorage for prefs) ---------- */
+const store = (() => {
+  let dbp = null;
+  const db = () => dbp || (dbp = new Promise((res, rej) => {
+    try { const r = indexedDB.open('lut-kurven', 1); r.onupgradeneeded = () => r.result.createObjectStore('s'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); } catch (e) { rej(e); }
+  }));
+  const tx = async (mode, fn) => { const d = await db(); return new Promise((res, rej) => { const t = d.transaction('s', mode); const r = fn(t.objectStore('s')); t.oncomplete = () => res(r && r.result); t.onerror = () => rej(t.error); }); };
+  return {
+    put: (v) => tx('readwrite', s => s.put(v, 'cur')).catch(() => {}),
+    get: () => tx('readonly', s => s.get('cur')).catch(() => null),
+    setY: async (y) => { try { const v = await tx('readonly', s => s.get('cur')); if (v) { v.y = y; await tx('readwrite', s => s.put(v, 'cur')); } } catch (e) {} }
+  };
+})();
+let st = 0;
+function saveSoon() { clearTimeout(st); st = setTimeout(() => { if (S.name !== 'Demo LUT') store.setY({ X: Array.from(S.ctrl[0].x), oy: S.orig.map(k => Array.from(k.y)), cy: S.ctrl.map(k => Array.from(k.y)) }); }, 600); }
+const prefs = {
+  save() { try { localStorage.setItem('lutk-prefs2', JSON.stringify({ mode: S.mode, fall: S.fall, link: S.link, fine: S.fine, dragOk: S.dragOk, step: $('stepSel').value, vis: S.vis, lock: S.lock, solo: S.solo })); } catch (e) {} },
+  load() { try { const p = JSON.parse(localStorage.getItem('lutk-prefs2') || 'null'); if (p) Object.assign(S, p); } catch (e) {} }
+};
+
+/* ---------- boot ---------- */
+prefs.load();
+if (S.step) $('stepSel').value = S.step;
+$('stepSel').onchange = () => prefs.save();
+$('fall').value = S.fall; $('fallO').textContent = S.fall;
+for (const x of $('wmode').children) x.classList.toggle('on', x.dataset.m === S.mode);
+setLut(C.demoLut(33), 'Demo LUT', null);
+store.get().then(v => {
+  if (v && v.text) { try { setLut(C.parseCube(v.text), v.name, v.y); toast(`${v.name} restored${v.y ? ', with your edits' : ''}.`); } catch (e) {} }
+});
+const ro = new ResizeObserver(() => { drawCurves(); drawWedge(); drawL1(); }); ro.observe($('l1cv')); ro.observe($('fig')); ro.observe(wv);
+if (document.fonts) document.fonts.ready.then(() => { drawCurves(); drawWedge(); });
+if ('serviceWorker' in navigator && window.top === window && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+</script>
+</body>
+</html>

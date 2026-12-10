@@ -1,0 +1,360 @@
+/* LUT core: .cube parsing/writing, PCHIP, curve extraction, delta application. Pure functions. */
+(function (root) {
+  'use strict';
+
+  function parseCube(text) {
+    const eol = text.indexOf('\r\n') >= 0 ? '\r\n' : '\n';
+    const trailingEol = /\r?\n$/.test(text);
+    const lines = text.split(/\r?\n/);
+    if (trailingEol) lines.pop();
+    const header = [];
+    let size = 0, title = null, dmin = [0, 0, 0], dmax = [1, 1, 1];
+    let i = 0;
+    const num = /^[\s]*[-+]?(\d|\.\d)/;
+    for (; i < lines.length; i++) {
+      const raw = lines[i], t = raw.trim();
+      if (t === '' || t[0] === '#') { header.push(raw); continue; }
+      if (num.test(t)) break;
+      const kw = t.split(/\s+/)[0].toUpperCase();
+      const args = t.split(/\s+/).slice(1);
+      if (kw === 'LUT_3D_SIZE') size = parseInt(args[0], 10);
+      else if (kw === 'LUT_1D_SIZE') throw new Error('1D LUTs are not supported here, only 3D LUTs.');
+      else if (kw === 'TITLE') title = t.slice(5).trim().replace(/^"|"$/g, '');
+      else if (kw === 'DOMAIN_MIN') dmin = args.slice(0, 3).map(Number);
+      else if (kw === 'DOMAIN_MAX') dmax = args.slice(0, 3).map(Number);
+      else if (kw === 'LUT_3D_INPUT_RANGE') { dmin = [+args[0], +args[0], +args[0]]; dmax = [+args[1], +args[1], +args[1]]; }
+      header.push(raw);
+    }
+    if (!size) throw new Error('No LUT_3D_SIZE found in the header.');
+    if (size < 2 || size > 256) throw new Error('Invalid grid size ' + size + '.');
+    const n3 = size * size * size;
+    const data = new Float64Array(n3 * 3);
+    let k = 0, decimals = 0, sep = ' ';
+    const first = i;
+    for (; i < lines.length; i++) {
+      const t = lines[i].trim();
+      if (t === '' || t[0] === '#') continue;
+      if (k >= n3) throw new Error('More data lines than ' + size + '³ = ' + n3 + '.');
+      const p = t.split(/\s+/);
+      if (p.length < 3) throw new Error('Line ' + (i + 1) + ' does not have three values.');
+      const o = k * 3;
+      for (let c = 0; c < 3; c++) {
+        const v = Number(p[c]);
+        if (!isFinite(v)) throw new Error('Line ' + (i + 1) + ': "' + p[c] + '" is not a number.');
+        data[o + c] = v;
+      }
+      if (k < 64) {
+        for (let c = 0; c < 3; c++) { const d = p[c].indexOf('.'); if (d >= 0) decimals = Math.max(decimals, p[c].length - d - 1); }
+        if (k === 0 && lines[i].indexOf('\t') >= 0) sep = '\t';
+      }
+      k++;
+    }
+    if (k !== n3) throw new Error('Expected ' + n3 + ' grid values (' + size + '³), found ' + k + '.');
+    return { size, title, domainMin: dmin, domainMax: dmax, header, data, decimals: decimals || 6, sep, eol, trailingEol };
+  }
+
+  function writeCube(lut, data) {
+    data = data || lut.data;
+    const d = lut.decimals, s = lut.sep, n = data.length / 3;
+    const out = new Array(lut.header.length + n);
+    let j = 0;
+    for (const h of lut.header) out[j++] = h;
+    for (let k = 0; k < n; k++) {
+      const o = k * 3;
+      out[j++] = fmt(data[o], d) + s + fmt(data[o + 1], d) + s + fmt(data[o + 2], d);
+    }
+    return out.join(lut.eol) + (lut.trailingEol ? lut.eol : '');
+  }
+  function fmt(v, d) { const r = v.toFixed(d); return r.charCodeAt(0) === 45 && +r === 0 ? r.slice(1) : r; }
+
+  /* Gray axis (R=G=B): per channel N output samples, x = i/(N-1). */
+  function grayAxis(lut) {
+    const N = lut.size, out = [new Float64Array(N), new Float64Array(N), new Float64Array(N)];
+    for (let i = 0; i < N; i++) {
+      const o = (i + i * N + i * N * N) * 3;
+      out[0][i] = lut.data[o]; out[1][i] = lut.data[o + 1]; out[2][i] = lut.data[o + 2];
+    }
+    return out;
+  }
+
+  /* Monotone cubic (Fritsch–Carlson / PCHIP) */
+  function pchipSlopes(x, y) {
+    const n = x.length, d = new Float64Array(n);
+    if (n < 2) return d;
+    const h = new Float64Array(n - 1), del = new Float64Array(n - 1);
+    for (let k = 0; k < n - 1; k++) { h[k] = x[k + 1] - x[k]; del[k] = (y[k + 1] - y[k]) / h[k]; }
+    if (n === 2) { d[0] = d[1] = del[0]; return d; }
+    for (let k = 1; k < n - 1; k++) {
+      if (del[k - 1] * del[k] <= 0) d[k] = 0;
+      else { const w1 = 2 * h[k] + h[k - 1], w2 = h[k] + 2 * h[k - 1]; d[k] = (w1 + w2) / (w1 / del[k - 1] + w2 / del[k]); }
+    }
+    d[0] = endSlope(h[0], h[1], del[0], del[1]);
+    d[n - 1] = endSlope(h[n - 2], h[n - 3], del[n - 2], del[n - 3]);
+    return d;
+  }
+  function endSlope(h0, h1, d0, d1) {
+    let s = ((2 * h0 + h1) * d0 - h0 * d1) / (h0 + h1);
+    if (Math.sign(s) !== Math.sign(d0)) s = 0;
+    else if (Math.sign(d0) !== Math.sign(d1) && Math.abs(s) > Math.abs(3 * d0)) s = 3 * d0;
+    return s;
+  }
+  function makePchip(x, y) {
+    const d = pchipSlopes(x, y), n = x.length;
+    return function (t) {
+      if (t <= x[0]) return y[0];
+      if (t >= x[n - 1]) return y[n - 1];
+      let lo = 0, hi = n - 1;
+      while (hi - lo > 1) { const m = (lo + hi) >> 1; if (x[m] <= t) lo = m; else hi = m; }
+      const h = x[hi] - x[lo], s = (t - x[lo]) / h, s2 = s * s, s3 = s2 * s;
+      return (2 * s3 - 3 * s2 + 1) * y[lo] + (s3 - 2 * s2 + s) * h * d[lo] + (-2 * s3 + 3 * s2) * y[hi] + (s3 - s2) * h * d[hi];
+    };
+  }
+
+  /* Greedy reduction of N samples to `count` control points minimising PCHIP error. */
+  /* ysList: one or more curves sharing the same x positions; error = max over curves */
+  function reduceCurves(ysList, count) {
+    const N = ysList[0].length; count = Math.min(count, N);
+    const xs = new Float64Array(N); for (let i = 0; i < N; i++) xs[i] = i / (N - 1);
+    const sel = [0, N - 1];
+    while (sel.length < count) {
+      sel.sort((a, b) => a - b);
+      const fs = ysList.map(ys => makePchip(sel.map(i => xs[i]), sel.map(i => ys[i])));
+      let best = -1, err = -1;
+      for (let i = 0; i < N; i++) {
+        if (sel.indexOf(i) >= 0) continue;
+        let e = 0; for (let c = 0; c < ysList.length; c++) e = Math.max(e, Math.abs(fs[c](xs[i]) - ysList[c][i]));
+        if (e > err + 1e-12) { err = e; best = i; }
+      }
+      if (err < 1e-7) { // curve already exact: fill the largest gaps evenly
+        let g = 0, at = -1;
+        for (let k = 0; k < sel.length - 1; k++) if (sel[k + 1] - sel[k] > g) { g = sel[k + 1] - sel[k]; at = k; }
+        if (g < 2) break;
+        best = (sel[at] + sel[at + 1]) >> 1;
+      }
+      sel.push(best);
+    }
+    sel.sort((a, b) => a - b);
+    return ysList.map(ys => ({ x: Float64Array.from(sel, i => xs[i]), y: Float64Array.from(sel, i => ys[i]), idx: sel }));
+  }
+
+  /* Per-channel delta. For a grid output value v we look up where v sits on the
+     original grey curve (inverse). Where the curve is flat (e.g. crushed blacks),
+     v maps to a whole input range [xa, xb]; there we use the grid point's own input
+     coordinate, clamped into that range. Grey-axis points therefore get exactly
+     edit(x) - orig(x), and colours keep their character. */
+  function buildDeltaTable(diag, orig, edit, M) {
+    M = M || 16384;
+    const N = diag.length;
+    let zero = true;
+    for (let k = 0; k < orig.y.length; k++) if (orig.y[k] !== edit.y[k]) { zero = false; break; }
+    if (zero) return null;
+    const mono = new Float64Array(N); let m = -Infinity;
+    for (let i = 0; i < N; i++) { m = Math.max(m, diag[i]); mono[i] = m; }
+    const fo = makePchip(orig.x, orig.y), fe = makePchip(edit.x, edit.y);
+    const d = new Float64Array(M);
+    for (let j = 0; j < M; j++) { const x = j / (M - 1); d[j] = fe(x) - fo(x); }
+    return { mono, N, M, d };
+  }
+  function deltaAt(tb, v, xin) {
+    const mono = tb.mono, N = tb.N;
+    // first index with mono >= v
+    let lo = 0, hi = N;
+    while (lo < hi) { const k = (lo + hi) >> 1; if (mono[k] < v) lo = k + 1; else hi = k; }
+    const first = lo;
+    // last index with mono <= v
+    lo = -1; hi = N - 1;
+    while (lo < hi) { const k = (lo + hi + 1) >> 1; if (mono[k] <= v) lo = k; else hi = k - 1; }
+    const last = lo;
+    let xa, xb;
+    if (first === 0) xa = 0; else if (first >= N) xa = 1; else xa = (first - 1 + (v - mono[first - 1]) / (mono[first] - mono[first - 1])) / (N - 1);
+    if (last < 0) xb = 0; else if (last >= N - 1) xb = 1; else xb = (last + (v - mono[last]) / (mono[last + 1] - mono[last])) / (N - 1);
+    if (xb < xa) xb = xa;
+    let x = xin === undefined ? (xa + xb) / 2 : xin < xa ? xa : xin > xb ? xb : xin;
+    const p = x * (tb.M - 1), i = Math.min(tb.M - 2, p | 0), f = p - i;
+    return tb.d[i] + (tb.d[i + 1] - tb.d[i]) * f;
+  }
+
+  /* Apply delta tables to RGB triplets. N: grid size. diagonal=true when src is the
+     N-entry grey axis, otherwise the full N³ grid (red fastest). */
+  function applyDeltas(src, tables, clamp, N, diagonal) {
+    const dst = new Float64Array(src);
+    const n = src.length / 3, inv = 1 / (N - 1);
+    for (let c = 0; c < 3; c++) {
+      const tb = tables[c]; if (!tb) continue;
+      for (let k = 0; k < n; k++) {
+        let coord;
+        if (diagonal) coord = k;
+        else coord = c === 0 ? k % N : c === 1 ? ((k / N) | 0) % N : (k / (N * N)) | 0;
+        const o = k * 3 + c;
+        let v = src[o] + deltaAt(tb, src[o], coord * inv);
+        if (clamp) v = v < clamp[0] ? clamp[0] : v > clamp[1] ? clamp[1] : v;
+        dst[o] = v;
+      }
+    }
+    return dst;
+  }
+
+  function dataRange(data) {
+    let lo = Infinity, hi = -Infinity;
+    for (let i = 0; i < data.length; i++) { const v = data[i]; if (v < lo) lo = v; if (v > hi) hi = v; }
+    return [lo, hi];
+  }
+
+  /* Encodings for preview wedges */
+  const CIN_OFF = Math.pow(10, (95 - 685) / 300);
+  function linToCineon(l) { return (685 + 300 * Math.log10(Math.max(l, 0) * (1 - CIN_OFF) + CIN_OFF)) / 1023; }
+  function linToLogC3(x) { return x > 0.010591 ? 0.247190 * Math.log10(5.555556 * x + 0.052272) + 0.385537 : 5.367655 * x + 0.092809; }
+
+  /* CRC32 + single-file ZIP (deflate when CompressionStream exists) */
+  let crcT = null;
+  function crc32(u8) {
+    if (!crcT) { crcT = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; crcT[n] = c >>> 0; } }
+    let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = crcT[(c ^ u8[i]) & 255] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+  async function zipOne(name, u8) {
+    let comp = u8, method = 0;
+    if (typeof CompressionStream !== 'undefined') {
+      try {
+        const cs = new Blob([u8]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+        comp = new Uint8Array(await new Response(cs).arrayBuffer()); method = 8;
+      } catch (e) { comp = u8; method = 0; }
+    }
+    const nm = new TextEncoder().encode(name), crc = crc32(u8);
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(8, method, true);
+    lh.setUint16(10, 0, true); lh.setUint16(12, 0x21, true); lh.setUint32(14, crc, true);
+    lh.setUint32(18, comp.length, true); lh.setUint32(22, u8.length, true); lh.setUint16(26, nm.length, true); lh.setUint16(28, 0, true);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true);
+    ch.setUint16(10, method, true); ch.setUint16(12, 0, true); ch.setUint16(14, 0x21, true); ch.setUint32(16, crc, true);
+    ch.setUint32(20, comp.length, true); ch.setUint32(24, u8.length, true); ch.setUint16(28, nm.length, true);
+    ch.setUint32(42, 0, true);
+    const cdOff = 30 + nm.length + comp.length, cdSize = 46 + nm.length;
+    const eo = new DataView(new ArrayBuffer(22));
+    eo.setUint32(0, 0x06054b50, true); eo.setUint16(8, 1, true); eo.setUint16(10, 1, true);
+    eo.setUint32(12, cdSize, true); eo.setUint32(16, cdOff, true);
+    return new Blob([lh, nm, comp, ch, nm, eo], { type: 'application/zip' });
+  }
+
+  /* Synthetic demo LUT (Cineon in, display out) so the tool opens ready to use */
+  function demoLut(N) {
+    N = N || 33;
+    const data = new Float64Array(N * N * N * 3);
+    const toLin = c => (Math.pow(10, (c * 1023 - 685) / 300) - CIN_OFF) / (1 - CIN_OFF);
+    const tone = l => { l = Math.max(l, 0); const a = l * 1.1; const y = a * (a + 0.06) / (a * (a + 0.55) + 0.11); return Math.pow(Math.min(Math.max(y, 0), 1), 1 / 2.4); };
+    for (let b = 0; b < N; b++) for (let g = 0; g < N; g++) for (let r = 0; r < N; r++) {
+      let R = toLin(r / (N - 1)), G = toLin(g / (N - 1)), B = toLin(b / (N - 1));
+      const Y = 0.2126 * R + 0.7152 * G + 0.0722 * B, s = 0.92;
+      R = Y + (R - Y) * s; G = Y + (G - Y) * s; B = Y + (B - Y) * s;
+      const o = (r + g * N + b * N * N) * 3;
+      data[o] = tone(R * 1.02); data[o + 1] = tone(G); data[o + 2] = Math.max(0, tone(B * 0.97) - 0.004);
+    }
+    return { size: N, title: null, domainMin: [0, 0, 0], domainMax: [1, 1, 1], header: ['# Demo LUT: Cineon log in, Rec709 gamma 2.4 out', 'LUT_3D_SIZE ' + N], data, decimals: 7, sep: ' ', eol: '\n', trailingEol: true };
+  }
+
+
+  /* ---------- 1D LUT ---------- */
+  /* Build a 1D LUT (size entries, 3 columns) from per-channel N-sample curves via PCHIP. */
+  function curvesTo1D(curves, size) {
+    const N = curves[0].length, xs = Float64Array.from({ length: N }, (_, i) => i / (N - 1));
+    const fs = curves.map(y => makePchip(xs, y));
+    const out = [0, 1, 2].map(() => new Float64Array(size));
+    for (let c = 0; c < 3; c++) { const f = fs[Math.min(c, fs.length - 1)]; for (let i = 0; i < size; i++) out[c][i] = f(i / (size - 1)); }
+    return out;
+  }
+  /* Invertibility: strictly increasing (or strictly decreasing) per channel. */
+  function checkInvertible(col) {
+    const n = col.length; let up = 0, down = 0, flat = 0, minStep = Infinity, bad = [];
+    for (let i = 1; i < n; i++) {
+      const d = col[i] - col[i - 1];
+      if (d > 0) up++; else if (d < 0) down++; else flat++;
+      minStep = Math.min(minStep, d);
+    }
+    const inc = up >= down;
+    for (let i = 1; i < n; i++) { const d = col[i] - col[i - 1]; if (inc ? d <= 0 : d >= 0) bad.push(i); }
+    const range = Math.abs(col[n - 1] - col[0]);
+    return { ok: bad.length === 0, increasing: inc, flat, reversals: inc ? down : up, bad, minStep: inc ? minStep : -Math.max(...Array.from({ length: n - 1 }, (_, i) => col[i + 1] - col[i])), range };
+  }
+  /* Pool-adjacent-violators: L2-closest non-decreasing sequence. */
+  function pava(z) {
+    const n = z.length, val = new Float64Array(n), wt = new Float64Array(n), len = new Int32Array(n);
+    let k = -1;
+    for (let i = 0; i < n; i++) {
+      k++; val[k] = z[i]; wt[k] = 1; len[k] = 1;
+      while (k > 0 && val[k - 1] > val[k]) {
+        const w = wt[k - 1] + wt[k];
+        val[k - 1] = (val[k - 1] * wt[k - 1] + val[k] * wt[k]) / w; wt[k - 1] = w; len[k - 1] += len[k]; k--;
+      }
+    }
+    const out = new Float64Array(n); let p = 0;
+    for (let b = 0; b <= k; b++) for (let j = 0; j < len[b]; j++) out[p++] = val[b];
+    return out;
+  }
+  /* Project onto sequences with every step >= eps (strictly increasing), L2-minimal. */
+  function projectStrict(y, eps) {
+    const n = y.length, z = new Float64Array(n);
+    for (let i = 0; i < n; i++) z[i] = y[i] - eps * i;
+    const w = pava(z);
+    for (let i = 0; i < n; i++) w[i] += eps * i;
+    return w;
+  }
+  function gaussSmooth(d, sigma) {
+    const n = d.length, r = Math.ceil(sigma * 3), k = [];
+    for (let j = -r; j <= r; j++) k.push(Math.exp(-(j * j) / (2 * sigma * sigma)));
+    const out = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      let s = 0, ws = 0;
+      for (let j = -r; j <= r; j++) { const q = i + j; if (q < 0 || q >= n) continue; s += d[q] * k[j + r]; ws += k[j + r]; }
+      out[i] = s / ws;
+    }
+    return out;
+  }
+  /* Make a column strictly monotonic with a small, smooth change.
+     minSlope is in output units per full input range. */
+  function makeInvertible(col, opts) {
+    opts = opts || {};
+    const n = col.length, info = checkInvertible(col), sign = info.increasing ? 1 : -1;
+    const y = Float64Array.from(col, v => v * sign);
+    const eps = (opts.minSlope || 0.01) / (n - 1);
+    const sigma = opts.sigma || Math.max(2, n / 256);
+    let fixed = projectStrict(y, eps);
+    for (let it = 0; it < 6; it++) {
+      const d = new Float64Array(n); for (let i = 0; i < n; i++) d[i] = fixed[i] - y[i];
+      const sd = gaussSmooth(d, sigma);
+      const cand = new Float64Array(n); for (let i = 0; i < n; i++) cand[i] = y[i] + sd[i];
+      fixed = projectStrict(cand, eps);
+    }
+    let maxD = 0, sum = 0, changed = 0;
+    const out = new Float64Array(n);
+    for (let i = 0; i < n; i++) { out[i] = fixed[i] * sign; const d = Math.abs(out[i] - col[i]); maxD = Math.max(maxD, d); sum += d * d; if (d > 1e-7) changed++; }
+    return { col: out, maxChange: maxD, rms: Math.sqrt(sum / n), changed };
+  }
+  /* Inverse of a strictly monotonic column, sampled over [lo, hi] of its output. */
+  function invert1D(col, size, lo, hi) {
+    const n = col.length, inc = col[n - 1] >= col[0], out = new Float64Array(size);
+    for (let j = 0; j < size; j++) {
+      const v = lo + (hi - lo) * j / (size - 1);
+      let a = 0, b = n - 1;
+      const f = i => inc ? col[i] : -col[i], t = inc ? v : -v;
+      if (t <= f(0)) { out[j] = 0; continue; }
+      if (t >= f(n - 1)) { out[j] = 1; continue; }
+      while (b - a > 1) { const m = (a + b) >> 1; if (f(m) <= t) a = m; else b = m; }
+      out[j] = (a + (t - f(a)) / (f(b) - f(a))) / (n - 1);
+    }
+    return out;
+  }
+  function write1D(cols, opts) {
+    const d = opts.decimals || 7, eol = opts.eol || '\n', n = cols[0].length;
+    const lines = (opts.header || []).slice();
+    lines.push('LUT_1D_SIZE ' + n);
+    if (opts.domainMin && (opts.domainMin[0] !== 0 || opts.domainMax[0] !== 1)) {
+      lines.push('DOMAIN_MIN ' + opts.domainMin.join(' ')); lines.push('DOMAIN_MAX ' + opts.domainMax.join(' '));
+    }
+    for (let i = 0; i < n; i++) lines.push(fmt(cols[0][i], d) + ' ' + fmt(cols[1][i], d) + ' ' + fmt(cols[2][i], d));
+    return lines.join(eol) + eol;
+  }
+
+  const api = { parseCube, writeCube, grayAxis, makePchip, reduceCurves, buildDeltaTable, deltaAt, applyDeltas, dataRange, linToCineon, linToLogC3, crc32, zipOne, demoLut, curvesTo1D, checkInvertible, pava, projectStrict, makeInvertible, invert1D, write1D };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.LutCore = api;
+})(this);

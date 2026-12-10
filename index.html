@@ -104,7 +104,7 @@ main{display:flex;flex-direction:column}}
 </head>
 <body>
 <claude-header>
-  <div class="brand"><i></i>LUT Curves<small id="ver" class="ver" title="App version"></small></div>
+  <div class="brand"><i></i>LUT Curves<small id="ver" class="ver" title="App version"></small><button class="btn" id="forceUpd" title="Check for updates and reload the newest version" style="min-height:28px;padding:2px 8px;font-size:12px">↻ Update</button></div>
   <div class="file"><b id="fname">No LUT loaded</b><span id="finfo">Load a .cube file to start</span></div>
   <div class="row hist">
     <button class="btn" id="undo" title="Undo (⌘Z)">↶ Undo</button>
@@ -1088,7 +1088,7 @@ const ro = new ResizeObserver(() => { drawCurves(); drawWedge(); drawL1(); }); r
 if (document.fonts) document.fonts.ready.then(() => { drawCurves(); drawWedge(); });
 if ('serviceWorker' in navigator && window.top === window && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
 /* ---------- version: shown in the header; a newer one on the server shows a Reload bar ---------- */
-const APP_VERSION = '1.14', APP_DATE = '2026-12-10';
+const APP_VERSION = '1.15', APP_DATE = '2026-12-10';
 $('ver').textContent = `v${APP_VERSION}`; $('ver').title = `Version ${APP_VERSION} · ${APP_DATE}`;
 const newer = (a, b) => { const p = v => String(v).split('.').map(Number); const x = p(a), y = p(b); for (let i = 0; i < Math.max(x.length, y.length); i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
 async function checkVersion() {
@@ -1098,10 +1098,22 @@ async function checkVersion() {
     if (v && v.version && newer(v.version, APP_VERSION)) { $('updT').textContent = `Version ${v.version} is available (you have ${APP_VERSION}).`; $('upd').classList.add('show'); }
   } catch (e) {}
 }
-$('updGo').onclick = async () => {
-  try { if (window.caches) for (const k of await caches.keys()) await caches.delete(k); const rs = navigator.serviceWorker ? await navigator.serviceWorker.getRegistrations() : []; for (const r of rs) await r.update(); } catch (e) {}
-  location.reload();
+async function forceRefresh() {
+  try {
+    if (window.caches) for (const k of await caches.keys()) await caches.delete(k);
+    if (navigator.serviceWorker) for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister();
+  } catch (e) {}
+  const u = new URL(location.href); u.searchParams.set('v', Date.now()); location.replace(u.toString());
+}
+$('forceUpd').onclick = async () => {
+  if (inArtifact) return toast('In the Claude viewer the newest version is always shown. Reload the page if in doubt.');
+  toast('Checking …');
+  let online = null; try { const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' }); if (r.ok) online = (await r.json()).version; } catch (e) {}
+  if (online && !newer(online, APP_VERSION)) toast(`v${APP_VERSION} is the newest version online. Reloading fresh anyway …`);
+  else if (online) toast(`Loading v${online} …`);
+  setTimeout(forceRefresh, 900);
 };
+$('updGo').onclick = forceRefresh;
 checkVersion();
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkVersion(); });
 }

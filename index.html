@@ -218,6 +218,11 @@ main{display:flex;flex-direction:column}}
   <label id="dlg3dRow" style="display:flex;gap:8px;align-items:flex-start;margin:4px 0 12px;color:#ddd"><input type="checkbox" id="dlg3d" checked style="margin-top:3px"><span>Also make the R, G, B curves of the 3D LUT invertible (same as the Make invertible button; Undo reverts it)</span></label>
   <div class="row"><button class="btn" id="dlgNo">Cancel</button><button class="btn pri" id="dlgYes">Make invertible</button></div>
 </div></div>
+<div class="dlg" id="sdlg" role="dialog" aria-modal="true" aria-labelledby="sdlgT"><div>
+  <h3 id="sdlgT">Save file</h3>
+  <p id="sdlgB"></p>
+  <div class="row" style="flex-wrap:wrap"><button class="btn" id="sdlgNo">Close</button><a class="btn" id="sdlgDl" download>Download</a><button class="btn pri" id="sdlgShare">Save to Files …</button></div>
+</div></div>
 <div class="drop" id="drop">Drop a .cube file here</div>
 
 <script src="core.js"></script>
@@ -993,14 +998,13 @@ async function saveText(name, text) {
       }
     } else {
       const blob = new Blob([bytes], { type: 'application/octet-stream' });
-      const file = new File([blob], name, { type: 'application/octet-stream' });
-      if (/iPad|iPhone|iPod/.test(navigator.userAgent) && navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({ files: [file] });
-      } else {
+      const iOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      if (iOS) saveSheet(name, blob, bytes.length); // own tap for the share sheet: Safari needs a fresh gesture
+      else {
         const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
-        document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+        document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+        toast(`${name} exported (${(bytes.length / 1048576).toFixed(1)} MB).`);
       }
-      toast(`${name} exported (${(bytes.length / 1048576).toFixed(1)} MB).`);
     }
   } catch (e) {
     const code = e && e.code;
@@ -1017,6 +1021,30 @@ $('export').onclick = async () => {
   btn.disabled = false; btn.textContent = 'Export';
 };
 
+/* iPad / iPhone: the file is ready first, then a tap opens the share sheet (Save to Files)
+   or downloads it. Computing before the share sheet costs Safari's tap permission, which
+   showed up as "Export cancelled". */
+let sheetUrl = null;
+function saveSheet(name, blob, size) {
+  const file = new File([blob], name, { type: 'application/octet-stream' });
+  if (sheetUrl) URL.revokeObjectURL(sheetUrl);
+  sheetUrl = URL.createObjectURL(blob);
+  $('sdlgT').textContent = 'Save ' + name;
+  $('sdlgB').textContent = `${(size / 1048576).toFixed(2)} MB, ready. "Save to Files" opens the share sheet; "Download" puts it in Downloads.`;
+  const dl = $('sdlgDl'); dl.href = sheetUrl; dl.download = name;
+  const canShare = !!(navigator.canShare && navigator.canShare({ files: [file] }));
+  $('sdlgShare').hidden = !canShare;
+  $('sdlg').classList.add('show');
+  const close = () => $('sdlg').classList.remove('show');
+  $('sdlgNo').onclick = close;
+  dl.onclick = () => { setTimeout(close, 300); toast(`${name} downloaded.`); };
+  $('sdlgShare').onclick = () => {
+    navigator.share({ files: [file] }).then(() => { close(); toast(`${name} saved.`); }).catch(e => {
+      if (e && e.name === 'AbortError') toast('Share sheet closed. Tap again or use Download.');
+      else toast(`Share sheet not available (${(e && e.name) || 'error'}). Use Download.`, true);
+    });
+  };
+}
 /* ---------- toast ---------- */
 let tt = 0;
 function toast(msg, err) { const t = $('toast'); t.textContent = msg; t.className = 'toast show' + (err ? ' err' : ''); clearTimeout(tt); tt = setTimeout(() => t.className = 'toast', err ? 6500 : 4200); }
@@ -1060,7 +1088,7 @@ const ro = new ResizeObserver(() => { drawCurves(); drawWedge(); drawL1(); }); r
 if (document.fonts) document.fonts.ready.then(() => { drawCurves(); drawWedge(); });
 if ('serviceWorker' in navigator && window.top === window && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
 /* ---------- version: shown in the header; a newer one on the server shows a Reload bar ---------- */
-const APP_VERSION = '1.13', APP_DATE = '2026-12-10';
+const APP_VERSION = '1.14', APP_DATE = '2026-12-10';
 $('ver').textContent = `v${APP_VERSION}`; $('ver').title = `Version ${APP_VERSION} · ${APP_DATE}`;
 const newer = (a, b) => { const p = v => String(v).split('.').map(Number); const x = p(a), y = p(b); for (let i = 0; i < Math.max(x.length, y.length); i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
 async function checkVersion() {

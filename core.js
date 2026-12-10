@@ -258,8 +258,11 @@
     for (let c = 0; c < 3; c++) { const f = fs[Math.min(c, fs.length - 1)]; for (let i = 0; i < size; i++) out[c][i] = f(i / (size - 1)); }
     return out;
   }
-  /* Invertibility: strictly increasing (or strictly decreasing) per channel. */
-  function checkInvertible(col) {
+  /* Invertibility: strictly increasing (or strictly decreasing) per channel.
+     minStep: steps smaller than this (in output units) also count as bad, because the
+     inverse would be too steep there to be usable. */
+  function checkInvertible(col, minStepReq) {
+    const req = minStepReq || 0;
     const n = col.length; let up = 0, down = 0, flat = 0, minStep = Infinity, bad = [];
     for (let i = 1; i < n; i++) {
       const d = col[i] - col[i - 1];
@@ -267,7 +270,7 @@
       minStep = Math.min(minStep, d);
     }
     const inc = up >= down;
-    for (let i = 1; i < n; i++) { const d = col[i] - col[i - 1]; if (inc ? d <= 0 : d >= 0) bad.push(i); }
+    for (let i = 1; i < n; i++) { const d = (col[i] - col[i - 1]) * (inc ? 1 : -1); if (d <= 0 || d < req) bad.push(i); }
     const range = Math.abs(col[n - 1] - col[0]);
     return { ok: bad.length === 0, increasing: inc, flat, reversals: inc ? down : up, bad, minStep: inc ? minStep : -Math.max(...Array.from({ length: n - 1 }, (_, i) => col[i + 1] - col[i])), range };
   }
@@ -286,12 +289,16 @@
     for (let b = 0; b <= k; b++) for (let j = 0; j < len[b]; j++) out[p++] = val[b];
     return out;
   }
-  /* Project onto sequences with every step >= eps (strictly increasing), L2-minimal. */
-  function projectStrict(y, eps) {
+  /* Project onto sequences with every step >= eps (strictly increasing), L2-minimal,
+     optionally kept inside [lo, hi]. In z = y - eps*i the box becomes constant, and the
+     bounded isotonic solution is the clipped unbounded one. */
+  function projectStrict(y, eps, lo, hi) {
     const n = y.length, z = new Float64Array(n);
+    if (lo === undefined) lo = -Infinity; if (hi === undefined) hi = Infinity;
+    if (hi - lo < eps * (n - 1)) eps = Math.max(0, (hi - lo) / (n - 1));
     for (let i = 0; i < n; i++) z[i] = y[i] - eps * i;
-    const w = pava(z);
-    for (let i = 0; i < n; i++) w[i] += eps * i;
+    const w = pava(z), zl = lo, zh = hi - eps * (n - 1);
+    for (let i = 0; i < n; i++) { let v = w[i]; if (v < zl) v = zl; if (v > zh) v = zh; w[i] = v + eps * i; }
     return w;
   }
   function gaussSmooth(d, sigma) {
@@ -313,12 +320,15 @@
     const y = Float64Array.from(col, v => v * sign);
     const eps = (opts.minSlope || 0.01) / (n - 1);
     const sigma = opts.sigma || Math.max(2, n / 256);
-    let fixed = projectStrict(y, eps);
+    // output bounds (e.g. 0..1 for a clamped LUT): never push values outside, or they get clipped flat again
+    let lo = opts.lo === undefined ? -Infinity : opts.lo, hi = opts.hi === undefined ? Infinity : opts.hi;
+    if (sign < 0) [lo, hi] = [-hi, -lo];
+    let fixed = projectStrict(y, eps, lo, hi);
     for (let it = 0; it < 6; it++) {
       const d = new Float64Array(n); for (let i = 0; i < n; i++) d[i] = fixed[i] - y[i];
       const sd = gaussSmooth(d, sigma);
       const cand = new Float64Array(n); for (let i = 0; i < n; i++) cand[i] = y[i] + sd[i];
-      fixed = projectStrict(cand, eps);
+      fixed = projectStrict(cand, eps, lo, hi);
     }
     let maxD = 0, sum = 0, changed = 0;
     const out = new Float64Array(n);
@@ -339,6 +349,78 @@
     }
     return out;
   }
+  /* Round trip of a 1D LUT and its inverse, both applied with linear interpolation (as
+     grading apps do), after rounding to the export precision. Returns the largest
+     |inverse(forward(x)) - x| over the input range (0-1 units), where it happens, and the
+     steepest slope of the inverse (how much it amplifies noise or banding). */
+  function roundTrip(col, inv, decimals) {
+    const qf = decimals ? Math.pow(10, decimals) : 0, q = a => qf ? Float64Array.from(a, v => Math.round(v * qf) / qf) : a;
+    const f = q(col), g = q(inv);
+    const lerp = (a, t) => { const n = a.length, p = (t < 0 ? 0 : t > 1 ? 1 : t) * (n - 1), i = Math.min(n - 2, Math.floor(p)), u = p - i; return a[i] + (a[i + 1] - a[i]) * u; };
+    const S = Math.max(20000, col.length * 4);
+    let max = 0, at = 0;
+    for (let k = 0; k <= S; k++) { const x = k / S, e = Math.abs(lerp(g, lerp(f, x)) - x); if (e > max) { max = e; at = x; } }
+    let slope = 0; for (let i = 1; i < g.length; i++) slope = Math.max(slope, Math.abs(g[i] - g[i - 1]) * (g.length - 1));
+    return { max, at, slope };
+  }
+  /* Make the grey-axis curve of one channel of the 3D LUT strictly monotonic by adjusting
+     that channel's control points. diag: source grey axis (N), orig/ctrl: {x, y} curves.
+     Returns new control-point y values and the resulting grey axis. */
+  function fixCurveInvertible(diag, orig, ctrl, clamp, opts) {
+    const N = diag.length, ms = (opts && opts.minSlope) || 0.01, req = ms / (N - 1) * 0.9;
+    const lo = clamp ? clamp[0] : undefined, hi = clamp ? clamp[1] : undefined;
+    const evalDiag = ys => {
+      const tb = buildDeltaTable(diag, orig, { x: ctrl.x, y: ys }), out = new Float64Array(N);
+      for (let i = 0; i < N; i++) { let v = diag[i] + (tb ? deltaAt(tb, diag[i], i / (N - 1)) : 0); if (clamp) v = Math.min(clamp[1], Math.max(clamp[0], v)); out[i] = v; }
+      return out;
+    };
+    const ys = Float64Array.from(ctrl.y);
+    let e = evalDiag(ys);
+    for (let it = 0; it < 25 && !checkInvertible(e, req).ok; it++) {
+      const T = makeInvertible(e, { minSlope: ms * 1.25, lo, hi, sigma: 1.5 }).col;
+      for (let k = 0; k < ys.length; k++) {
+        const p = ctrl.x[k] * (N - 1), i = Math.min(N - 2, Math.floor(p)), u = p - i;
+        const d = (T[i] - e[i]) * (1 - u) + (T[i + 1] - e[i + 1]) * u;
+        ys[k] += d; if (clamp) ys[k] = Math.min(clamp[1], Math.max(clamp[0], ys[k]));
+      }
+      e = evalDiag(ys);
+    }
+    return { y: ys, diag: e, ok: checkInvertible(e, req).ok };
+  }
+  /* Fix all three channels. Where the control points are too sparse to follow the source
+     curve's small wiggles, shared control points are inserted at the problem spots
+     (up to maxPts), which leaves the curves themselves unchanged until adjusted. */
+  function fixCurvesInvertible(diags, orig, ctrl, clamp, opts) {
+    const N = diags[0].length, maxPts = (opts && opts.maxPts) || 64, chans = (opts && opts.channels) || [0, 1, 2];
+    orig = orig.map(k => ({ x: k.x, y: Float64Array.from(k.y) })); ctrl = ctrl.map(k => ({ x: k.x, y: Float64Array.from(k.y) }));
+    const req = ((opts && opts.minSlope) || 0.01) / (N - 1) * 0.9;
+    let res = [], added = 0;
+    for (let round = 0; round < 6; round++) {
+      res = chans.map(c => [c, fixCurveInvertible(diags[c], orig[c], ctrl[c], clamp, opts)]);
+      for (const [c, r] of res) ctrl[c].y = r.y;
+      const want = new Set();
+      for (const [, r] of res) if (!r.ok) for (const i of checkInvertible(r.diag, req).bad) { want.add(i - 1); want.add(i); }
+      if (!want.size) break;
+      let X = Array.from(ctrl[0].x); const add = [];
+      for (const i of [...want].sort((p, q) => p - q)) {
+        const x = i / (N - 1);
+        if (x <= 0 || x >= 1 || X.length + add.length >= maxPts) continue;
+        if (X.concat(add).some(v => Math.abs(v - x) < 0.5 / (N - 1))) continue;
+        add.push(x);
+      }
+      if (!add.length) break;
+      const nx = Float64Array.from(X.concat(add).sort((p, q) => p - q));
+      for (let c = 0; c < 3; c++) {
+        const fo = makePchip(orig[c].x, orig[c].y), fe = makePchip(ctrl[c].x, ctrl[c].y);
+        orig[c] = { x: nx, y: Float64Array.from(nx, fo) }; ctrl[c] = { x: nx, y: Float64Array.from(nx, fe) };
+      }
+      added += add.length;
+    }
+    // keep orig and ctrl sharing one x array, as the editor expects
+    for (let c = 0; c < 3; c++) { orig[c].x = ctrl[0].x; ctrl[c].x = ctrl[0].x; }
+    return { orig, ctrl, added, ok: res.every(([, r]) => r.ok), diags: res };
+  }
+
   function write1D(cols, opts) {
     const d = opts.decimals || 7, eol = opts.eol || '\n', n = cols[0].length;
     const lines = (opts.header || []).slice();
@@ -350,6 +432,6 @@
     return lines.join(eol) + eol;
   }
 
-  const api = { parseCube, writeCube, grayAxis, makePchip, reduceCurves, buildDeltaTable, deltaAt, applyDeltas, dataRange, linToCineon, linToLogC3, crc32, zipOne, identityLut, curvesTo1D, checkInvertible, pava, projectStrict, makeInvertible, invert1D, write1D };
+  const api = { parseCube, writeCube, grayAxis, makePchip, reduceCurves, buildDeltaTable, deltaAt, applyDeltas, dataRange, linToCineon, linToLogC3, crc32, zipOne, identityLut, curvesTo1D, checkInvertible, pava, projectStrict, makeInvertible, invert1D, write1D, roundTrip, fixCurveInvertible, fixCurvesInvertible };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.LutCore = api;
 })(this);

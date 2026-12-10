@@ -183,6 +183,9 @@ main{display:flex;flex-direction:column}}
       <div id="l1box" hidden>
         <div class="mini"><canvas id="l1cv" aria-label="1D LUT"></canvas></div>
         <p class="hint" id="l1info"></p>
+        <label class="sl" style="margin-top:8px"><span>Min. slope</span><select id="minSlope" class="btn" style="min-height:36px"><option>0.01</option><option>0.02</option><option selected>0.05</option><option>0.1</option><option>0.2</option></select><span></span></label>
+        <label class="sl"><span>Inverse size</span><select id="invSize" class="btn" style="min-height:36px"><option>4096</option><option selected>16384</option><option>65536</option></select><span></span></label>
+        <p class="hint">Min. slope: how flat the curve may get. The inverse is at most 1 / min. slope times steeper than linear (0.05 → 20×), so a higher value gives a cleaner inverse in flat highlights and shadows but changes the curve more.</p>
         <div class="row" style="margin-top:8px">
           <button class="btn" id="inv">Check invertibility</button>
         </div>
@@ -199,8 +202,9 @@ main{display:flex;flex-direction:column}}
 
 <div class="toast" id="toast" role="status"></div>
 <div class="dlg" id="dlg" role="dialog" aria-modal="true" aria-labelledby="dlgT"><div>
-  <h3 id="dlgT">The 1D LUT is not invertible</h3>
+  <h3 id="dlgT">Not invertible</h3>
   <div id="dlgB"></div>
+  <label id="dlg3dRow" style="display:flex;gap:8px;align-items:flex-start;margin:4px 0 12px;color:#ddd"><input type="checkbox" id="dlg3d" checked style="margin-top:3px"><span>Also fix the R, G, B curves of the 3D LUT (adjusts the control points, may add a few; Undo reverts it)</span></label>
   <div class="row"><button class="btn" id="dlgNo">Cancel</button><button class="btn pri" id="dlgYes">Make invertible</button></div>
 </div></div>
 <div class="drop" id="drop">Drop a .cube file here</div>
@@ -788,19 +792,37 @@ function badRanges(bad, n) {
   const f = i => (inMin() + i / (n - 1) * (inMax() - inMin())).toFixed(3);
   return rs.slice(0, 4).map(([x, y]) => `${f(x)}–${f(y)}`).join(', ') + (rs.length > 4 ? ` and ${rs.length - 4} more` : '');
 }
+const minSlope = () => +$('minSlope').value;
+const req1D = n => minSlope() / (n - 1) * 0.9;
+const q1D = a => { const f = Math.pow(10, S.lut.decimals || 7); return Float64Array.from(a, v => Math.round(v * f) / f); };
+function check3D() { // grey axis of the edited 3D LUT, per channel
+  const N = S.lut.size;
+  return [0, 1, 2].map(c => [c, C.checkInvertible(Float64Array.from({ length: N }, (_, i) => S.editDiag[i * 3 + c]), minSlope() / (N - 1) * 0.9)]);
+}
+function invCols(L) { return L.cols.map(c => C.invert1D(q1D(c), +$('invSize').value, 0, 1)); }
 function l1status() {
   const L = S.l1; if (!L) return;
   const chans = L.merged ? [0] : [0, 1, 2];
   let html = `${L.size} values · ${L.merged ? 'one merged curve' : 'three channels'}`;
+  let allOk = false;
   if (L.checked) {
-    const res = chans.map(c => [c, C.checkInvertible(L.cols[c])]);
+    const res = chans.map(c => [c, C.checkInvertible(q1D(L.cols[c]), req1D(L.size))]);
     const bad = res.filter(([, r]) => !r.ok);
-    html += '<br>' + (bad.length ? `<span class="warn">Not invertible:</span> ` + bad.map(([c, r]) => `${L.merged ? 'Curve' : NAMES[c]}: ${r.bad.length} flat or falling steps at ${badRanges(r.bad, L.size)}`).join('; ')
-      : `<span class="ok">Invertible.</span> Strictly ${res[0][1].increasing ? 'increasing' : 'decreasing'}, smallest slope ${Math.min(...res.map(([, r]) => r.minStep * (L.size - 1))).toFixed(4)}.`);
+    allOk = !bad.length;
+    html += '<br>' + (bad.length ? `<span class="warn">1D not invertible:</span> ` + bad.map(([c, r]) => `${L.merged ? 'Curve' : NAMES[c]}: ${r.bad.length} too flat or falling steps at ${badRanges(r.bad, L.size)}`).join('; ')
+      : `<span class="ok">1D invertible.</span> Smallest slope ${Math.min(...res.map(([, r]) => r.minStep * (L.size - 1))).toFixed(4)}.`);
+    if (allOk) {
+      const inv = invCols(L), rts = chans.map(c => C.roundTrip(L.cols[c], inv[c], S.lut.decimals || 7));
+      const e = Math.max(...rts.map(r => r.max)), sl = Math.max(...rts.map(r => r.slope));
+      const w = rts.find(r => r.max === e);
+      html += `<br>Round trip (inverse after forward, ${$('invSize').value} values): max. error ${e.toExponential(1)} = ${(e * 1023).toFixed(2)} 10-bit code values at input ${(inMin() + w.at * (inMax() - inMin())).toFixed(3)}. Inverse is up to ${sl.toFixed(0)}× steeper than linear.`;
+    }
     if (L.fixInfo) html += `<br>Correction: max. change ${L.fixInfo.max.toFixed(5)}, ${L.fixInfo.changed} of ${L.size} values adjusted.`;
+    const b3 = check3D().filter(([, r]) => !r.ok);
+    html += '<br>' + (b3.length ? `<span class="warn">3D grey axis not invertible:</span> ${b3.map(([c, r]) => `${NAMES[c]} at ${badRanges(r.bad, S.lut.size)}`).join('; ')}` : '<span class="ok">3D grey axis invertible</span> (R, G, B curves strictly rising).');
   }
   $('l1info').innerHTML = html;
-  $('exinv').disabled = !(L.checked && chans.every(c => C.checkInvertible(L.cols[c]).ok));
+  $('exinv').disabled = !(L.checked && allOk);
 }
 function drawL1() {
   const L = S.l1; if (!L) return;
@@ -814,7 +836,7 @@ function drawL1() {
     const color = L.merged ? '#e8e8e8' : COLS[ch];
     if (L.before) line(L.before[ch], color, .4, [3, 3]);
     line(L.cols[ch], color, 1);
-    if (L.checked) { const r = C.checkInvertible(L.cols[ch]); k.fillStyle = '#ff5f57'; for (const i of r.bad) k.fillRect(X(i) - 1, H - p - 3, 2, 3); }
+    if (L.checked) { const r = C.checkInvertible(q1D(L.cols[ch]), req1D(L.size)); k.fillStyle = '#ff5f57'; for (const i of r.bad) k.fillRect(X(i) - 1, H - p - 3, 2, 3); }
     if (L.before) { k.fillStyle = '#ffd400'; for (let i = 0; i < L.size; i += step) if (Math.abs(L.cols[ch][i] - L.before[ch][i]) > 1e-6) k.fillRect(X(i) - 1, H - 5, 2, 4); }
   }
 }
@@ -825,25 +847,56 @@ function confirmDlg(html) {
     $('dlgYes').onclick = () => done(true); $('dlgNo').onclick = () => done(false);
   });
 }
+function fix1D(L, chans) {
+  let max = 0, changedN = 0;
+  const lohi = S.clamp ? { lo: S.clamp[0], hi: S.clamp[1] } : {};
+  for (const c of chans) {
+    if (C.checkInvertible(q1D(L.cols[c]), req1D(L.size)).ok) continue;
+    const f = C.makeInvertible(L.cols[c], Object.assign({ minSlope: minSlope() }, lohi)), col = q1D(f.col);
+    if (L.merged) { L.cols[0] = col; L.cols[1] = col.slice(); L.cols[2] = col.slice(); } else L.cols[c] = col;
+    max = Math.max(max, f.maxChange); changedN = Math.max(changedN, f.changed);
+  }
+  return { max, changed: changedN };
+}
 $('inv').onclick = async () => {
   const L = S.l1; if (!L) return;
   L.checked = true; l1status(); drawL1();
   const chans = L.merged ? [0] : [0, 1, 2];
-  const bad = chans.map(c => [c, C.checkInvertible(L.cols[c])]).filter(([, r]) => !r.ok);
-  if (!bad.length) return toast('The 1D LUT is invertible.');
-  const list = bad.map(([c, r]) => `<li>${L.merged ? 'Merged curve' : NAMES[c]}: ${r.bad.length} steps not strictly monotonic, at input ${badRanges(r.bad, L.size)}</li>`).join('');
-  const ok = await confirmDlg(`<p>An inverse needs a strictly monotonic curve. These spots prevent that:</p><ul style="margin:0 0 10px;padding-left:20px;color:#cfcfcf">${list}</ul><p>Adjust the curve as little and as smoothly as possible so it becomes invertible? The rest of the curve stays unchanged.</p>`);
+  const bad = chans.map(c => [c, C.checkInvertible(q1D(L.cols[c]), req1D(L.size))]).filter(([, r]) => !r.ok);
+  const bad3 = check3D().filter(([, r]) => !r.ok);
+  if (!bad.length && !bad3.length) return toast('The 1D LUT and the grey axis of the 3D LUT are invertible.');
+  const list = bad.map(([c, r]) => `<li>1D ${L.merged ? 'merged curve' : NAMES[c]}: ${r.bad.length} steps too flat or falling, at input ${badRanges(r.bad, L.size)}</li>`).join('')
+    + bad3.map(([c, r]) => `<li>3D ${NAMES[c]} curve: ${r.bad.length} steps too flat or falling, at input ${badRanges(r.bad, S.lut.size)}</li>`).join('');
+  $('dlg3dRow').style.display = bad3.length ? 'flex' : 'none';
+  const ok = await confirmDlg(`<p>An inverse needs a curve that rises everywhere, here with a slope of at least ${minSlope()}. These spots prevent that:</p><ul style="margin:0 0 10px;padding-left:20px;color:#cfcfcf">${list}</ul><p>Adjust the curves as little and as smoothly as possible so they become invertible? Values stay inside the output range, so nothing gets clipped flat again.</p>`);
   if (!ok) return toast('No correction made.');
-  L.before = L.cols.map(c => c.slice());
-  let max = 0, changedN = 0;
-  for (const [c] of bad) {
-    const f = C.makeInvertible(L.cols[c], { minSlope: 0.01 });
-    if (L.merged) { L.cols[0] = f.col; L.cols[1] = f.col.slice(); L.cols[2] = f.col.slice(); } else L.cols[c] = f.col;
-    max = Math.max(max, f.maxChange); changedN = Math.max(changedN, f.changed);
+  let msg = [];
+  if (bad3.length && $('dlg3d').checked) {
+    const N = S.lut.size, old = S.editDiag.slice(), wasMerged = L.merged;
+    pushUndo();
+    let r = C.fixCurvesInvertible(S.diag, S.orig, S.ctrl, S.clamp, { minSlope: minSlope(), maxPts: MAXPTS });
+    if (wasMerged) { // keep the curves merged if the averaged fix still works
+      S.orig = r.orig; S.ctrl = r.ctrl.map(k => ({ x: k.x, y: Float64Array.from(k.y) }));
+      const n = S.ctrl[0].y.length; for (let i = 0; i < n; i++) { const m = (S.ctrl[0].y[i] + S.ctrl[1].y[i] + S.ctrl[2].y[i]) / 3; for (const k of S.ctrl) k.y[i] = m; }
+      changed(false);
+      if (check3D().some(([, q]) => !q.ok)) { S.ctrl = r.ctrl; msg.push('The R, G, B curves had to be adjusted separately, so they are no longer merged.'); }
+    } else { S.orig = r.orig; S.ctrl = r.ctrl; }
+    S.sel = S.ctrl.map(k => new Uint8Array(k.y.length));
+    changed(); // also rebuilds the 1D LUT from the fixed curves
+    let mx = 0; for (let i = 0; i < old.length; i++) mx = Math.max(mx, Math.abs(S.editDiag[i] - old[i]));
+    const still = check3D().filter(([, q]) => !q.ok);
+    msg.unshift(still.length ? `3D curves improved but ${still.map(([c]) => NAMES[c]).join(', ')} still not fully invertible (max. ${MAXPTS} points).` : `3D curves fixed (largest change ${mx.toFixed(4)}${r.added ? `, ${r.added} points added` : ''}).`);
   }
-  L.fixInfo = { max, changed: changedN }; $('unfix').hidden = false;
-  l1status(); drawL1(); toast(`Made invertible. Largest change ${max.toFixed(5)}.`);
+  const L2 = S.l1; L2.checked = true;
+  const chans2 = L2.merged ? [0] : [0, 1, 2];
+  if (chans2.some(c => !C.checkInvertible(q1D(L2.cols[c]), req1D(L2.size)).ok)) {
+    L2.before = L2.cols.map(c => c.slice());
+    L2.fixInfo = fix1D(L2, chans2); $('unfix').hidden = false;
+    msg.push(`1D LUT fixed (largest change ${L2.fixInfo.max.toFixed(5)}).`);
+  }
+  l1status(); drawL1(); toast(msg.join(' ') || 'Done.');
 };
+$('minSlope').onchange = $('invSize').onchange = () => { l1status(); drawL1(); };
 $('unfix').onclick = () => { const L = S.l1; if (!L || !L.before) return; L.cols = L.before; L.before = null; L.fixInfo = null; $('unfix').hidden = true; l1status(); drawL1(); };
 function header1D(extra) {
   const cm = S.lut.header.filter(h => h.trim().startsWith('#'));
@@ -857,8 +910,9 @@ $('ex1d').onclick = () => {
 $('exinv').onclick = () => {
   const L = S.l1; if (!L) return;
   const span = inMax() - inMin();
-  const inv = L.cols.map(c => C.invert1D(c, L.size, 0, 1).map(v => inMin() + v * span));
-  const txt = C.write1D(inv, { header: header1D(['Inverse of the 1D LUT (input 0-1 = output of the forward LUT)']), decimals: S.lut.decimals, eol: S.lut.eol });
+  const ic = invCols(L), inv = ic.map(c => c.map(v => inMin() + v * span));
+  const rt = Math.max(...L.cols.map((c, i) => C.roundTrip(c, ic[i], S.lut.decimals || 7).max));
+  const txt = C.write1D(inv, { header: header1D(['Inverse of the 1D LUT (input 0-1 = output of the forward LUT)', `Round trip max. error ${rt.toExponential(2)}`]), decimals: S.lut.decimals, eol: S.lut.eol });
   saveText(baseName() + '_1D_inverse.cube', txt);
 };
 

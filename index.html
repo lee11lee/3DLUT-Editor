@@ -187,6 +187,7 @@ main{display:flex;flex-direction:column}}
         <button class="btn" id="to1d">Convert to 1D LUT</button>
       </div>
       <label class="sl" style="margin-top:8px"><span>Size</span><select id="size1d" class="btn" style="min-height:36px"><option>1024</option><option selected>4096</option><option>65536</option></select><span></span></label>
+      <label class="sl"><span>Interpolation</span><select id="interp1d" class="btn" style="min-height:36px"><option value="linear" selected>Linear (like the 3D LUT)</option><option value="pchip">Smooth (monotone cubic)</option></select><span></span></label>
       <div id="l1box" hidden>
         <div class="mini"><canvas id="l1cv" aria-label="1D LUT"></canvas></div>
         <p class="hint" id="l1info"></p>
@@ -782,16 +783,23 @@ function editedCurves() {
   if (!isMerged()) return { curves: cs, merged: false };
   return { curves: [Float64Array.from({ length: N }, (_, i) => (cs[0][i] + cs[1][i] + cs[2][i]) / 3)], merged: true };
 }
+function devFromLinear(curves, L) { // max deviation of the smooth 1D LUT from linear
+  if ($('interp1d').value !== 'pchip') return 0;
+  const lin = C.curvesTo1D(curves, L.size, 'linear');
+  let m = 0; for (let c = 0; c < 3; c++) for (let i = 0; i < L.size; i++) m = Math.max(m, Math.abs(L.cols[c][i] - lin[c][i]));
+  return m;
+}
 function refresh1D() { // keep the 1D LUT in sync with the edited curves
   const L = S.l1, { curves, merged } = editedCurves();
-  L.cols = C.curvesTo1D(curves, L.size); L.merged = merged;
+  L.cols = C.curvesTo1D(curves, L.size, $('interp1d').value, minSlope()); L.merged = merged; L.dev = devFromLinear(curves, L);
   if (L.before) { L.before = null; L.fixInfo = null; $('unfix').hidden = true; }
   l1status(); drawL1();
 }
 $('to1d').onclick = () => {
   const size = +$('size1d').value, { curves, merged } = editedCurves();
-  const cols = C.curvesTo1D(curves, size);
+  const cols = C.curvesTo1D(curves, size, $('interp1d').value, minSlope());
   S.l1 = { cols, before: null, merged, size, stale: false, checked: null };
+  S.l1.dev = devFromLinear(curves, S.l1);
   $('l1box').hidden = false; $('unfix').hidden = true;
   l1status(); drawL1();
   toast(merged ? `1D LUT with ${size} values created from the merged, edited curve. It follows further edits automatically.` : `1D LUT with ${size} values created from the edited curves (three separate channels, not merged). It follows further edits automatically.`);
@@ -815,7 +823,7 @@ function invCols(L) { return L.cols.map(c => C.invert1D(q1D(c), +$('invSize').va
 function l1status() {
   const L = S.l1; if (!L) return;
   const chans = L.merged ? [0] : [0, 1, 2];
-  let html = `${L.size} values · ${L.merged ? 'one merged curve' : 'three channels'}`;
+  let html = `${L.size} values · ${L.merged ? 'one merged curve' : 'three channels'} · ${$('interp1d').value === 'pchip' ? `smooth, max. ${L.dev.toFixed(5)} from linear (= ${(L.dev * 1023).toFixed(2)} 10-bit code values)` : 'linear like the 3D LUT'}`;
   let allOk = false;
   if (L.checked) {
     const res = chans.map(c => [c, C.checkInvertible(q1D(L.cols[c]), req1D(L.size))]);
@@ -893,8 +901,9 @@ $('inv').onclick = async () => {
   }
   l1status(); drawL1(); toast(msg.join(' ') || 'Done.');
 };
-$('minSlope').onchange = () => { prefs.save(); if (S.fixOn) changed(); else { l1status(); drawL1(); } inv3dStatus(); };
+$('minSlope').onchange = () => { prefs.save(); if (S.fixOn) changed(); else if (S.l1) refresh1D(); inv3dStatus(); };
 $('invSize').onchange = () => { l1status(); drawL1(); };
+$('interp1d').onchange = () => { if (S.l1) refresh1D(); };
 function inv3dStatus() {
   if (!S.lut || S.empty) return $('inv3dInfo').textContent = '';
   const b3 = check3D().filter(([, r]) => !r.ok);
@@ -924,7 +933,7 @@ function header1D(extra) {
 }
 $('ex1d').onclick = () => {
   const L = S.l1; if (!L) return;
-  const txt = C.write1D(L.cols, { header: header1D([`1D LUT from the grey axis${L.merged ? ' (RGB merged)' : ''}${L.fixInfo ? ', made invertible' : ''}`]), decimals: S.lut.decimals, eol: S.lut.eol, domainMin: S.lut.domainMin, domainMax: S.lut.domainMax });
+  const txt = C.write1D(L.cols, { header: header1D([`1D LUT from the grey axis${L.merged ? ' (RGB merged)' : ''}${L.fixInfo ? ', made invertible' : ''}${$('interp1d').value === 'pchip' ? ', smooth monotone cubic interpolation' : ''}`]), decimals: S.lut.decimals, eol: S.lut.eol, domainMin: S.lut.domainMin, domainMax: S.lut.domainMax });
   saveText(baseName() + '_1D.cube', txt);
 };
 $('exinv').onclick = () => {

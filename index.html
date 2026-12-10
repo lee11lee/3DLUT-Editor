@@ -173,6 +173,8 @@ main{display:flex;flex-direction:column}}
         <button class="btn" id="selAll">Select all</button>
       </div>
       <div class="row" style="margin-top:6px"><button class="btn" id="delPt">Delete point</button></div>
+      <label class="sl" style="margin-top:8px"><span>Points</span><select id="npts" class="btn" style="min-height:36px"><option>12</option><option selected>20</option><option>32</option><option>48</option></select><span></span></label>
+      <p class="hint">Number of control points. They are placed where the curve bends most, so more points mean more detail in the shoulder and toe. Changing it redistributes the points along the current curves (Undo reverts).</p>
       <p class="hint" style="margin-top:6px">Double-click or double-tap an empty spot to insert a point, handy when zoomed in.</p>
     </div>
     <div>
@@ -224,7 +226,7 @@ main{display:flex;flex-direction:column}}
 const C = window.LutCore;
 const $ = id => document.getElementById(id);
 const COLS = ['#ff5f57', '#3fd16a', '#4f9dff'], NAMES = ['Red', 'Green', 'Blue'];
-const NPTS = 20;
+let NPTS = 20;
 
 const S = {
   lut: null, name: '', diag: null, diagRGB: null, orig: null, ctrl: null, clamp: null,
@@ -281,7 +283,7 @@ function changed(save = true) {
   S.editDiag = C.applyDeltas(S.diagRGB, S.tables, S.clamp, S.lut.size, true);
   S.fix = null; S.fixMax = 0;
   if (S.fixOn) { // keep the 3D grey axis invertible; recomputed after every edit
-    const r = C.invertibleFix(S.editDiag, S.lut.size, S.clamp, minSlope());
+    const r = C.invertibleFix(S.editDiag, S.lut.size, S.clamp, minSlope(), 0.75); // residual only: light smoothing
     if (r.max > 0) { S.fix = r.fix; S.fixMax = r.max; S.editDiag = C.applyDeltas(S.diagRGB, S.tables, S.clamp, S.lut.size, true, S.fix); }
   }
   S.dirty = S.tables.some(Boolean) || !!S.fix;
@@ -907,6 +909,19 @@ $('inv').onclick = async () => {
 $('minSlope').onchange = () => { prefs.save(); if (S.fixOn) changed(); else if (S.l1) refresh1D(); inv3dStatus(); };
 $('invSize').onchange = () => { l1status(); drawL1(); };
 $('interp1d').onchange = () => { if (S.l1) refresh1D(); };
+$('npts').onchange = () => { // redistribute control points along the current curves
+  NPTS = +$('npts').value; prefs.save();
+  if (!S.lut || S.empty) return;
+  pushUndo();
+  const N = S.lut.size, cur = [0, 1, 2].map(c => Float64Array.from({ length: N }, (_, i) => S.editDiag[i * 3 + c]));
+  const X = C.reduceCurves(cur, NPTS)[0].x;
+  for (let c = 0; c < 3; c++) {
+    const fo = C.makePchip(S.orig[c].x, S.orig[c].y), fe = C.makePchip(S.ctrl[c].x, S.ctrl[c].y);
+    S.orig[c] = { x: X, y: Float64Array.from(X, fo) }; S.ctrl[c] = { x: X, y: Float64Array.from(X, fe) };
+  }
+  S.sel = S.ctrl.map(k => new Uint8Array(k.y.length));
+  changed(); toast(`${X.length} control points, placed where the curves bend most. Undo reverts.`);
+};
 function inv3dStatus() {
   if (!S.lut || S.empty) return $('inv3dInfo').textContent = '';
   const b3 = check3D().filter(([, r]) => !r.ok);
@@ -927,7 +942,7 @@ $('inv3d').onclick = () => {
   if (!S.lut || S.empty) return toast('Load a LUT first.');
   if (!check3D().some(([, r]) => !r.ok)) return toast('The 3D curves are already invertible.');
   const r = makeInvertible3D();
-  toast(r.moved ? `${r.moved} points moved (largest move ${r.mx.toFixed(4)}), they are selected. ${S.fixMax > 1e-4 ? `Small wiggles between points are evened out on the grid (max. ${S.fixMax.toFixed(4)}). ` : ''}Undo shows the curves before.` : `No points needed to move; small wiggles evened out on the grid (max. ${S.fixMax.toFixed(4)}). Undo reverts it.`);
+  toast(r.moved ? `${r.moved} points moved (R, G and B counted separately) (largest move ${r.mx.toFixed(4)}), they are selected. ${S.fixMax > 1e-4 ? `Small wiggles between points are evened out on the grid (max. ${S.fixMax.toFixed(4)}). ` : ''}Undo shows the curves before.` : `No points needed to move; small wiggles evened out on the grid (max. ${S.fixMax.toFixed(4)}). Undo reverts it.`);
 };
 $('unfix').onclick = () => { const L = S.l1; if (!L || !L.before) return; L.cols = L.before; L.before = null; L.fixInfo = null; $('unfix').hidden = true; l1status(); drawL1(); };
 function header1D(extra) {
@@ -1022,13 +1037,14 @@ const store = (() => {
 let st = 0;
 function saveSoon() { clearTimeout(st); st = setTimeout(() => { if (!S.empty) store.setY({ X: Array.from(S.ctrl[0].x), oy: S.orig.map(k => Array.from(k.y)), cy: S.ctrl.map(k => Array.from(k.y)), fx: !!S.fixOn }); }, 600); }
 const prefs = {
-  save() { try { localStorage.setItem('lutk-prefs2', JSON.stringify({ mode: S.mode, fall: S.fall, link: S.link, fine: S.fine, dragOk: S.dragOk, minSlope: $('minSlope').value, step: $('stepSel').value, vis: S.vis, lock: S.lock, solo: S.solo })); } catch (e) {} },
+  save() { try { localStorage.setItem('lutk-prefs2', JSON.stringify({ mode: S.mode, fall: S.fall, link: S.link, fine: S.fine, dragOk: S.dragOk, minSlope: $('minSlope').value, npts: $('npts').value, step: $('stepSel').value, vis: S.vis, lock: S.lock, solo: S.solo })); } catch (e) {} },
   load() { try { const p = JSON.parse(localStorage.getItem('lutk-prefs2') || 'null'); if (p) Object.assign(S, p); } catch (e) {} }
 };
 
 /* ---------- boot ---------- */
 prefs.load();
 if (S.minSlope) $('minSlope').value = S.minSlope;
+if (S.npts) { $('npts').value = S.npts; NPTS = +$('npts').value; }
 if (S.step) $('stepSel').value = S.step;
 $('stepSel').onchange = () => prefs.save();
 $('fall').value = S.fall; $('fallO').textContent = S.fall;
@@ -1044,7 +1060,7 @@ const ro = new ResizeObserver(() => { drawCurves(); drawWedge(); drawL1(); }); r
 if (document.fonts) document.fonts.ready.then(() => { drawCurves(); drawWedge(); });
 if ('serviceWorker' in navigator && window.top === window && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
 /* ---------- version: shown in the header; a newer one on the server shows a Reload bar ---------- */
-const APP_VERSION = '1.11', APP_DATE = '2026-12-10';
+const APP_VERSION = '1.12', APP_DATE = '2026-12-10';
 $('ver').textContent = `v${APP_VERSION}`; $('ver').title = `Version ${APP_VERSION} · ${APP_DATE}`;
 const newer = (a, b) => { const p = v => String(v).split('.').map(Number); const x = p(a), y = p(b); for (let i = 0; i < Math.max(x.length, y.length); i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
 async function checkVersion() {

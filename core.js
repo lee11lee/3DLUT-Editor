@@ -376,6 +376,24 @@
     }
     return out;
   }
+  /* Gaussian-weighted local quadratic fit: smooths wiggles without pulling a bent curve
+     (such as a highlight shoulder) inwards the way a plain average does. */
+  function localQuad(d, sigma) {
+    const n = d.length, r = Math.ceil(sigma * 3), k = [], out = new Float64Array(n);
+    for (let j = -r; j <= r; j++) k.push(Math.exp(-(j * j) / (2 * sigma * sigma)));
+    for (let i = 0; i < n; i++) {
+      let s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, t0 = 0, t1 = 0, t2 = 0;
+      for (let j = -r; j <= r; j++) {
+        const q = i + j; if (q < 0 || q >= n) continue;
+        const w = k[j + r], x = j / r, x2 = x * x, v = d[q];
+        s0 += w; s1 += w * x; s2 += w * x2; s3 += w * x2 * x; s4 += w * x2 * x2; t0 += w * v; t1 += w * v * x; t2 += w * v * x2;
+      }
+      // solve [s0 s1 s2; s1 s2 s3; s2 s3 s4] c = [t0 t1 t2] for c0 (value at x = 0)
+      const det = s0 * (s2 * s4 - s3 * s3) - s1 * (s1 * s4 - s3 * s2) + s2 * (s1 * s3 - s2 * s2);
+      out[i] = Math.abs(det) < 1e-18 ? d[i] : (t0 * (s2 * s4 - s3 * s3) - s1 * (t1 * s4 - s3 * t2) + s2 * (t1 * s3 - s2 * t2)) / det;
+    }
+    return out;
+  }
   /* Make a column strictly monotonic with a small, smooth change.
      minSlope is in output units per full input range. */
   function makeInvertible(col, opts) {
@@ -383,18 +401,22 @@
     const n = col.length, info = checkInvertible(col), sign = info.increasing ? 1 : -1;
     const y = Float64Array.from(col, v => v * sign);
     const eps = (opts.minSlope || 0.01) / (n - 1);
-    const sigma = opts.sigma || Math.max(2, n / 256);
+    const sigma = opts.sigma || Math.min(128, Math.max(1.5, n / 32));
     // output bounds (e.g. 0..1 for a clamped LUT): never push values outside, or they get clipped flat again
     let lo = opts.lo === undefined ? -Infinity : opts.lo, hi = opts.hi === undefined ? Infinity : opts.hi;
     if (sign < 0) [lo, hi] = [-hi, -lo];
-    // keep the end points: white is not raised, black is not lowered
-    lo = Math.max(lo, y[0]); hi = Math.min(hi, y[n - 1]);
-    let fixed = projectStrict(envelope(y), eps, lo, hi);
-    for (let it = 0; it < 6; it++) {
-      const d = new Float64Array(n); for (let i = 0; i < n; i++) d[i] = fixed[i] - y[i];
-      const sd = gaussSmooth(d, sigma);
-      const cand = new Float64Array(n); for (let i = 0; i < n; i++) cand[i] = y[i] + sd[i];
-      fixed = projectStrict(envelope(cand), eps, lo, hi);
+    // 1. closest strictly rising curve (pool-adjacent-violators, L2): a bump before white is
+    //    averaged with the dip after it, so white moves only as much as needed and never
+    //    beyond the curve's own min/max.
+    let fixed = projectStrict(y, eps, lo, hi);
+    // 2. smooth the corrected region itself (not only the change), so the result is a soft
+    //    shoulder instead of straight min-slope segments; the rest of the curve stays as is.
+    const mask = new Float64Array(n); for (let i = 0; i < n; i++) mask[i] = Math.abs(fixed[i] - y[i]) > 1e-7 ? 1 : 0;
+    const w = gaussSmooth(mask, sigma).map(v => Math.min(1, v * 2));
+    for (let it = 0; it < 12; it++) {
+      const sm = localQuad(fixed, sigma * 1.5), cand = new Float64Array(n);
+      for (let i = 0; i < n; i++) cand[i] = (1 - w[i]) * y[i] + w[i] * sm[i];
+      fixed = projectStrict(cand, eps, lo, hi);
     }
     let maxD = 0, sum = 0, changed = 0;
     const out = new Float64Array(n);
@@ -435,11 +457,11 @@
      smooth control-point curves cannot follow, so the offset works on the grid itself.
      Off the grey axis each channel gets the offset of its own coordinate. The result stays
      within the curve's own min and max, so white and black never get pushed to clipping. */
-  function invertibleFix(diag, N, clamp, minSlope) {
+  function invertibleFix(diag, N, clamp, minSlope, sigma) {
     const off = [], base = [], info = [];
     for (let c = 0; c < 3; c++) {
       const e = Float64Array.from({ length: N }, (_, i) => diag[i * 3 + c]);
-      const t = checkInvertible(e, minSlope / (N - 1) * 0.9).ok ? e : makeInvertible(e, { minSlope, lo: Math.max(clamp ? clamp[0] : -Infinity, Math.min(...e)), hi: Math.min(clamp ? clamp[1] : Infinity, Math.max(...e)), sigma: 1 }).col;
+      const t = checkInvertible(e, minSlope / (N - 1) * 0.9).ok ? e : makeInvertible(e, { minSlope, lo: Math.max(clamp ? clamp[0] : -Infinity, Math.min(...e)), hi: Math.min(clamp ? clamp[1] : Infinity, Math.max(...e)), sigma }).col;
       const f = Float64Array.from(t, (v, i) => v - e[i]);
       off.push(f); base.push(e); info.push(f.reduce((m, v) => Math.max(m, Math.abs(v)), 0));
     }
@@ -451,21 +473,22 @@
      arrays. Wiggles finer than the control-point spacing are left for invertibleFix. */
   function invertibleCurves(diagRGB, N, orig, ctrl, clamp, minSlope) {
     const ys = ctrl.map(k => Float64Array.from(k.y));
-    for (let it = 0; it < 3; it++) {
-      const tables = [0, 1, 2].map(c => buildDeltaTable(diagRGB.filter((_, i) => i % 3 === c), orig[c], { x: ctrl[c].x, y: ys[c] }));
-      const diag = applyDeltas(diagRGB, tables, clamp, N, true);
-      const { fix } = invertibleFix(diag, N, clamp, minSlope);
+    const evalDiag = () => applyDeltas(diagRGB, [0, 1, 2].map(c => buildDeltaTable(diagRGB.filter((_, i) => i % 3 === c), orig[c], { x: ctrl[c].x, y: ys[c] })), clamp, N, true);
+    // the target is computed once from the curves as they are; the points then move towards it
+    const d0 = evalDiag(), { fix } = invertibleFix(d0, N, clamp, minSlope);
+    const T = [0, 1, 2].map(c => Float64Array.from({ length: N }, (_, i) => d0[i * 3 + c] + fix.off[c][i]));
+    for (let it = 0; it < 4; it++) {
+      const diag = it ? evalDiag() : d0;
       let moved = 0;
       for (let c = 0; c < 3; c++) {
-        const d = fix.off[c]; // exact grid offsets, sampled at the control points
-        for (let k = 1; k < ys[c].length - 1; k++) { // end points stay: white and black keep their level
+        for (let k = 0; k < ys[c].length; k++) {
           const p = ctrl[c].x[k] * (N - 1), i = Math.min(N - 2, Math.floor(p)), u = p - i;
-          const dv = d[i] * (1 - u) + d[i + 1] * u;
+          const dv = (T[c][i] - diag[i * 3 + c]) * (1 - u) + (T[c][i + 1] - diag[(i + 1) * 3 + c]) * u;
           ys[c][k] += dv; if (clamp) ys[c][k] = Math.min(clamp[1], Math.max(clamp[0], ys[c][k]));
           moved = Math.max(moved, Math.abs(dv));
         }
       }
-      if (moved < 1e-5) break;
+      if (moved < 1e-6) break;
     }
     return ys;
   }

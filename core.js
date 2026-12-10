@@ -284,10 +284,14 @@
 
 
   /* ---------- 1D LUT ---------- */
-  /* Build a 1D LUT (size entries, 3 columns) from per-channel N-sample curves via PCHIP. */
+  /* Build a 1D LUT (size entries, 3 columns) from per-channel N-sample grey-axis curves.
+     Linear between grid points, exactly as a 3D LUT is interpolated along its grey axis.
+     That also keeps every slope at least the smallest grid step, so a grey axis that
+     passes the invertibility check gives a 1D LUT that passes it too (a smooth spline
+     can dip below the grid slope between points). */
   function curvesTo1D(curves, size) {
-    const N = curves[0].length, xs = Float64Array.from({ length: N }, (_, i) => i / (N - 1));
-    const fs = curves.map(y => makePchip(xs, y));
+    const N = curves[0].length;
+    const fs = curves.map(y => t => { const p = Math.min(Math.max(t, 0), 1) * (N - 1), i = Math.min(N - 2, Math.floor(p)), u = p - i; return y[i] + (y[i + 1] - y[i]) * u; });
     const out = [0, 1, 2].map(() => new Float64Array(size));
     for (let c = 0; c < 3; c++) { const f = fs[Math.min(c, fs.length - 1)]; for (let i = 0; i < size; i++) out[c][i] = f(i / (size - 1)); }
     return out;

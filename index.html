@@ -30,6 +30,8 @@ padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-
 button,input,select{font:inherit;color:inherit}
 claude-header{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px max(2vw,12px);border-bottom:1px solid var(--line);background:var(--bg)}
 .brand{font-weight:600;font-size:17px;letter-spacing:.01em;margin-right:6px;display:flex;align-items:center;gap:8px}
+.brand .ver{font-weight:400;font-size:11px;color:#8a8a8a;font-family:"IBM Plex Mono",monospace}
+.upd{position:fixed;left:50%;top:10px;transform:translateX(-50%);z-index:9;background:#e8e8e8;color:#111;border-radius:10px;padding:8px 10px 8px 14px;display:none;gap:10px;align-items:center;box-shadow:0 4px 20px #0008}.upd.show{display:flex}.upd .btn{background:#111;color:#eee;border-color:#111}
 .brand i{width:18px;height:18px;border-radius:4px;background:linear-gradient(135deg,var(--r),var(--g) 50%,var(--b));display:inline-block}
 .file{flex:1 1 220px;display:flex;flex-direction:column;line-height:1.25;overflow:hidden}
 .file b{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -102,7 +104,7 @@ main{display:flex;flex-direction:column}}
 </head>
 <body>
 <claude-header>
-  <div class="brand"><i></i>LUT Curves</div>
+  <div class="brand"><i></i>LUT Curves<small id="ver" class="ver" title="App version"></small></div>
   <div class="file"><b id="fname">No LUT loaded</b><span id="finfo">Load a .cube file to start</span></div>
   <div class="row hist">
     <button class="btn" id="undo" title="Undo (⌘Z)">↶ Undo</button>
@@ -207,6 +209,7 @@ main{display:flex;flex-direction:column}}
 </main>
 
 <div class="toast" id="toast" role="status"></div>
+<div class="upd" id="upd" role="status"><span id="updT"></span><button class="btn" id="updGo">Reload</button></div>
 <div class="dlg" id="dlg" role="dialog" aria-modal="true" aria-labelledby="dlgT"><div>
   <h3 id="dlgT">Not invertible</h3>
   <div id="dlgB"></div>
@@ -1039,7 +1042,24 @@ store.get().then(v => {
 });
 const ro = new ResizeObserver(() => { drawCurves(); drawWedge(); drawL1(); }); ro.observe($('l1cv')); ro.observe($('fig')); ro.observe(wv);
 if (document.fonts) document.fonts.ready.then(() => { drawCurves(); drawWedge(); });
-if ('serviceWorker' in navigator && window.top === window && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && window.top === window && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
+/* ---------- version: shown in the header; a newer one on the server shows a Reload bar ---------- */
+const APP_VERSION = '1.11', APP_DATE = '2026-12-10';
+$('ver').textContent = `v${APP_VERSION}`; $('ver').title = `Version ${APP_VERSION} · ${APP_DATE}`;
+const newer = (a, b) => { const p = v => String(v).split('.').map(Number); const x = p(a), y = p(b); for (let i = 0; i < Math.max(x.length, y.length); i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
+async function checkVersion() {
+  try {
+    const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' }); if (!r.ok) return;
+    const v = await r.json();
+    if (v && v.version && newer(v.version, APP_VERSION)) { $('updT').textContent = `Version ${v.version} is available (you have ${APP_VERSION}).`; $('upd').classList.add('show'); }
+  } catch (e) {}
+}
+$('updGo').onclick = async () => {
+  try { if (window.caches) for (const k of await caches.keys()) await caches.delete(k); const rs = navigator.serviceWorker ? await navigator.serviceWorker.getRegistrations() : []; for (const r of rs) await r.update(); } catch (e) {}
+  location.reload();
+};
+checkVersion();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkVersion(); });
 }
 </script>
 </body>

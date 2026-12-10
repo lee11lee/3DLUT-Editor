@@ -93,6 +93,7 @@ input[type=range]{width:100%;accent-color:#d8d8d8;height:32px}
 .dlg .row{justify-content:flex-end;margin-top:14px}.dlg .row .btn{flex:0 0 auto}
 .drop{position:fixed;inset:0;border:3px dashed #ddd;background:#0009;display:none;place-items:center;font-size:20px;z-index:5}
 .drop.show{display:grid}
+.empty{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:#1d1d1dcc;z-index:2;text-align:center;padding:20px}.empty p{margin:0;font-size:18px;color:#ddd}.empty .btn{font-size:16px;padding:10px 18px}body.nolut .empty{display:flex}
 .busy{opacity:.6;pointer-events:none}
 @media (max-width:760px){.pwrap{grid-template-columns:minmax(0,1fr) 58px}.hist .btn{font-size:14px}main{grid-template-columns:minmax(0,1fr)}.plot,.wedge{border-right:0}.fig{height:min(100vw,66vh)}aside{order:3}.wedge{order:2}
 main{display:flex;flex-direction:column}}
@@ -102,15 +103,15 @@ main{display:flex;flex-direction:column}}
 <body>
 <claude-header>
   <div class="brand"><i></i>LUT Curves</div>
-  <div class="file"><b id="fname">Demo LUT</b><span id="finfo">33³ · synthetic, for trying things out</span></div>
+  <div class="file"><b id="fname">No LUT loaded</b><span id="finfo">Load a .cube file to start</span></div>
   <div class="row hist">
     <button class="btn" id="undo" title="Undo (⌘Z)">↶ Undo</button>
     <button class="btn" id="redo" title="Redo (⇧⌘Z)">↷ Redo</button>
     <button class="btn" id="reset" title="Discard all changes">Reset to source</button>
   </div>
-  <button class="btn" id="open">Open LUT</button>
+  <button class="btn" id="open">Load LUT</button>
   <button class="btn pri" id="export">Export</button>
-  <input type="file" id="fileIn" hidden>
+  <input type="file" id="fileIn" accept=".cube,.CUBE,text/plain,application/octet-stream" hidden>
 </claude-header>
 
 <main>
@@ -122,7 +123,7 @@ main{display:flex;flex-direction:column}}
       <button class="btn" id="invView" aria-pressed="false">Inverse view</button>
     </div>
     <div class="pwrap">
-      <div class="fig" id="fig"><canvas id="cv" aria-label="Curve editor"></canvas></div>
+      <div class="fig" id="fig"><canvas id="cv" aria-label="Curve editor"></canvas><div class="empty" id="empty"><p>No LUT loaded</p><button class="btn pri" id="open2">Load LUT …</button><button class="btn" id="resume" hidden></button><span class="hint">.cube 3D LUT, any grid size. Files stay on this device.</span></div></div>
       <div class="mover" id="mover" aria-label="Move selected points">
         <span class="mlab" id="mlab">Output</span>
         <button class="btn" data-m="1">▲</button>
@@ -221,8 +222,9 @@ const S = {
 };
 
 /* ---------- loading ---------- */
-function setLut(lut, name, savedY) {
-  S.lut = lut; S.name = name;
+function setLut(lut, name, savedY, empty) {
+  S.lut = lut; S.name = name; S.empty = !!empty;
+  document.body.classList.toggle('nolut', S.empty); $('export').disabled = S.empty; $('open').classList.toggle('pri', S.empty);
   S.diag = C.grayAxis(lut);
   const N = lut.size;
   S.diagRGB = new Float64Array(N * 3);
@@ -241,7 +243,7 @@ function setLut(lut, name, savedY) {
   const d = lut.domainMin[0] !== 0 || lut.domainMax[0] !== 1 ? ` · Domain ${lut.domainMin[0]}–${lut.domainMax[0]}` : '';
   const cm = lut.header.filter(h => h.trim().startsWith('#')).map(h => h.replace(/^\s*#\s?/, '')).find(h => /input|eingang/i.test(h));
   $('fname').textContent = name;
-  $('finfo').textContent = `${N}³ · ${lut.decimals} decimals${d}${cm ? ' · ' + cm : ''}`;
+  $('finfo').textContent = S.empty ? 'Load a .cube file to start' : `${N}³ · ${lut.decimals} decimals${d}${cm ? ' · ' + cm : ''}`;
   changed(false);
 }
 
@@ -861,7 +863,7 @@ $('exinv').onclick = () => {
 };
 
 /* ---------- open / export ---------- */
-$('open').onclick = () => $('fileIn').click();
+$('open').onclick = $('open2').onclick = () => $('fileIn').click();
 $('fileIn').onchange = e => { openFile(e.target.files[0]); e.target.value = ''; };
 let dragDepth = 0;
 addEventListener('dragenter', e => { e.preventDefault(); dragDepth++; $('drop').classList.add('show'); });
@@ -906,7 +908,7 @@ async function saveText(name, text) {
   }
 }
 $('export').onclick = async () => {
-  if (!S.lut) return;
+  if (!S.lut || S.empty) return toast('Load a LUT first.');
   const btn = $('export'); btn.disabled = true; btn.textContent = 'Computing …';
   await new Promise(r => setTimeout(r, 30));
   const grid = C.applyDeltas(S.lut.data, S.tables, S.clamp, S.lut.size, false);
@@ -932,7 +934,7 @@ const store = (() => {
   };
 })();
 let st = 0;
-function saveSoon() { clearTimeout(st); st = setTimeout(() => { if (S.name !== 'Demo LUT') store.setY({ X: Array.from(S.ctrl[0].x), oy: S.orig.map(k => Array.from(k.y)), cy: S.ctrl.map(k => Array.from(k.y)) }); }, 600); }
+function saveSoon() { clearTimeout(st); st = setTimeout(() => { if (!S.empty) store.setY({ X: Array.from(S.ctrl[0].x), oy: S.orig.map(k => Array.from(k.y)), cy: S.ctrl.map(k => Array.from(k.y)) }); }, 600); }
 const prefs = {
   save() { try { localStorage.setItem('lutk-prefs2', JSON.stringify({ mode: S.mode, fall: S.fall, link: S.link, fine: S.fine, dragOk: S.dragOk, step: $('stepSel').value, vis: S.vis, lock: S.lock, solo: S.solo })); } catch (e) {} },
   load() { try { const p = JSON.parse(localStorage.getItem('lutk-prefs2') || 'null'); if (p) Object.assign(S, p); } catch (e) {} }
@@ -944,9 +946,12 @@ if (S.step) $('stepSel').value = S.step;
 $('stepSel').onchange = () => prefs.save();
 $('fall').value = S.fall; $('fallO').textContent = S.fall;
 for (const x of $('wmode').children) x.classList.toggle('on', x.dataset.m === S.mode);
-setLut(C.demoLut(33), 'Demo LUT', null);
+setLut(C.identityLut(17), 'No LUT loaded', null, true);
+// Start empty. If a LUT from an earlier session is stored on this device, offer to resume it.
 store.get().then(v => {
-  if (v && v.text) { try { setLut(C.parseCube(v.text), v.name, v.y); toast(`${v.name} restored${v.y ? ', with your edits' : ''}.`); } catch (e) {} }
+  if (!v || !v.text || !S.empty) return;
+  const b = $('resume'); b.hidden = false; b.textContent = `Resume ${v.name}${v.y ? ' (with edits)' : ''}`;
+  b.onclick = () => { try { setLut(C.parseCube(v.text), v.name, v.y); toast(`${v.name} restored${v.y ? ', with your edits' : ''}.`); } catch (e) { toast('Could not restore the last LUT.', true); } };
 });
 const ro = new ResizeObserver(() => { drawCurves(); drawWedge(); drawL1(); }); ro.observe($('l1cv')); ro.observe($('fig')); ro.observe(wv);
 if (document.fonts) document.fonts.ready.then(() => { drawCurves(); drawWedge(); });

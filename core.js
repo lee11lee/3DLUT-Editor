@@ -237,20 +237,15 @@
     return new Blob([lh, nm, comp, ch, nm, eo], { type: 'application/zip' });
   }
 
-  /* Synthetic demo LUT (Cineon in, display out) so the tool opens ready to use */
-  function demoLut(N) {
-    N = N || 33;
+  /* Neutral identity LUT, used as a placeholder until the user loads a .cube */
+  function identityLut(N) {
+    N = N || 17;
     const data = new Float64Array(N * N * N * 3);
-    const toLin = c => (Math.pow(10, (c * 1023 - 685) / 300) - CIN_OFF) / (1 - CIN_OFF);
-    const tone = l => { l = Math.max(l, 0); const a = l * 1.1; const y = a * (a + 0.06) / (a * (a + 0.55) + 0.11); return Math.pow(Math.min(Math.max(y, 0), 1), 1 / 2.4); };
     for (let b = 0; b < N; b++) for (let g = 0; g < N; g++) for (let r = 0; r < N; r++) {
-      let R = toLin(r / (N - 1)), G = toLin(g / (N - 1)), B = toLin(b / (N - 1));
-      const Y = 0.2126 * R + 0.7152 * G + 0.0722 * B, s = 0.92;
-      R = Y + (R - Y) * s; G = Y + (G - Y) * s; B = Y + (B - Y) * s;
       const o = (r + g * N + b * N * N) * 3;
-      data[o] = tone(R * 1.02); data[o + 1] = tone(G); data[o + 2] = Math.max(0, tone(B * 0.97) - 0.004);
+      data[o] = r / (N - 1); data[o + 1] = g / (N - 1); data[o + 2] = b / (N - 1);
     }
-    return { size: N, title: null, domainMin: [0, 0, 0], domainMax: [1, 1, 1], header: ['# Demo LUT: Cineon log in, Rec709 gamma 2.4 out', 'LUT_3D_SIZE ' + N], data, decimals: 7, sep: ' ', eol: '\n', trailingEol: true };
+    return { size: N, title: null, domainMin: [0, 0, 0], domainMax: [1, 1, 1], header: ['LUT_3D_SIZE ' + N], data, decimals: 7, sep: ' ', eol: '\n', trailingEol: true };
   }
 
 
@@ -355,6 +350,6 @@
     return lines.join(eol) + eol;
   }
 
-  const api = { parseCube, writeCube, grayAxis, makePchip, reduceCurves, buildDeltaTable, deltaAt, applyDeltas, dataRange, linToCineon, linToLogC3, crc32, zipOne, demoLut, curvesTo1D, checkInvertible, pava, projectStrict, makeInvertible, invert1D, write1D };
+  const api = { parseCube, writeCube, grayAxis, makePchip, reduceCurves, buildDeltaTable, deltaAt, applyDeltas, dataRange, linToCineon, linToLogC3, crc32, zipOne, identityLut, curvesTo1D, checkInvertible, pava, projectStrict, makeInvertible, invert1D, write1D };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.LutCore = api;
 })(this);

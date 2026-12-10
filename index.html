@@ -829,7 +829,14 @@ function check3D() { // grey axis of the edited 3D LUT, per channel
   const N = S.lut.size;
   return [0, 1, 2].map(c => [c, C.checkInvertible(Float64Array.from({ length: N }, (_, i) => S.editDiag[i * 3 + c]), minSlope() / (N - 1) * 0.9)]);
 }
-function invCols(L) { return L.cols.map(c => C.invert1D(q1D(c), +$('invSize').value, 0, 1)); }
+// forward + inverse, extended past the curve's own range so every value 0-1 survives 3D -> inverse -> 1D
+function ext1D(L) {
+  const cols = L.cols.map(q1D), lo = 0, hi = 1, tiny = 1e-4;
+  const need0 = cols.some(c => Math.abs(c[0] - (c[c.length - 1] >= c[0] ? lo : hi)) > tiny), need1 = cols.some(c => Math.abs((c[c.length - 1] >= c[0] ? hi : lo) - c[c.length - 1]) > tiny);
+  const o = { invSize: +$('invSize').value, size: L.size, e0: need0 ? 0.25 : 0, e1: need1 ? 0.25 : 0 };
+  return cols.map(c => C.extended1D(c, o));
+}
+function invCols(L) { return ext1D(L).map(E => E.inv); }
 function l1status() {
   const L = S.l1; if (!L) return;
   const chans = L.merged ? [0] : [0, 1, 2];
@@ -842,10 +849,10 @@ function l1status() {
     html += '<br>' + (bad.length ? `<span class="warn">1D not invertible:</span> ` + bad.map(([c, r]) => `${L.merged ? 'Curve' : NAMES[c]}: ${r.bad.length} too flat or falling steps at ${badRanges(r.bad, L.size)}`).join('; ')
       : `<span class="ok">1D invertible.</span> Smallest slope ${Math.min(...res.map(([, r]) => r.minStep * (L.size - 1))).toFixed(4)}.`);
     if (allOk) {
-      const inv = invCols(L), rts = chans.map(c => C.roundTrip(L.cols[c], inv[c], S.lut.decimals || 7));
+      const E = ext1D(L), rts = chans.map(c => C.chainError(E[c], S.lut.decimals || 7));
       const e = Math.max(...rts.map(r => r.max)), sl = Math.max(...rts.map(r => r.slope));
-      const w = rts.find(r => r.max === e);
-      html += `<br>Round trip (inverse after forward, ${$('invSize').value} values): max. error ${e.toExponential(1)} = ${(e * 1023).toFixed(2)} 10-bit code values at input ${(inMin() + w.at * (inMax() - inMin())).toFixed(3)}. Inverse is up to ${sl.toFixed(0)}× steeper than linear.`;
+      const ext = E[0].x0 < 0 || E[0].x1 > 1;
+      html += `<br>Chain value → inverse → 1D (${$('invSize').value} values): max. error ${e.toExponential(1)} = ${(e * 1023).toFixed(2)} 10-bit code values over the full range 0–1.${ext ? ` The curve covers only ${Math.min(...chans.map(c => L.cols[c][0])).toFixed(3)}–${Math.max(...chans.map(c => L.cols[c][L.size - 1])).toFixed(3)}, so the 1D LUT is extended to input ${(inMin() + E[0].x0 * (inMax() - inMin())).toFixed(2)}–${(inMin() + E[0].x1 * (inMax() - inMin())).toFixed(2)} (LUT_1D_INPUT_RANGE): 3D LUT values beyond that range no longer get clipped.` : ''} Inverse is up to ${sl.toFixed(0)}× steeper than linear.`;
     }
     if (L.fixInfo) html += `<br>Correction: max. change ${L.fixInfo.max.toFixed(5)}, ${L.fixInfo.changed} of ${L.size} values adjusted.`;
     const b3 = check3D().filter(([, r]) => !r.ok);
@@ -956,15 +963,19 @@ function header1D(extra) {
 }
 $('ex1d').onclick = () => {
   const L = S.l1; if (!L) return;
-  const txt = C.write1D(L.cols, { header: header1D([`1D LUT from the grey axis${L.merged ? ' (RGB merged)' : ''}${L.fixInfo ? ', made invertible' : ''}${$('interp1d').value === 'pchip' ? ', smooth monotone cubic interpolation' : ''}`]), decimals: S.lut.decimals, eol: S.lut.eol, domainMin: S.lut.domainMin, domainMax: S.lut.domainMax });
+  const E = ext1D(L), span = inMax() - inMin(), ext = E[0].x0 < 0 || E[0].x1 > 1;
+  const desc = `1D LUT from the grey axis${L.merged ? ' (RGB merged)' : ''}${L.fixInfo ? ', made invertible' : ''}${$('interp1d').value === 'pchip' ? ', smooth monotone cubic interpolation' : ''}`;
+  const head = [desc].concat(ext ? ['Input range extended linearly beyond the curve so it pairs with the inverse for all values 0-1'] : []);
+  const txt = ext ? C.write1D(E.map(e => e.fwd), { header: header1D(head), decimals: S.lut.decimals, eol: S.lut.eol, inputRange: [inMin() + E[0].x0 * span, inMin() + E[0].x1 * span] })
+    : C.write1D(L.cols, { header: header1D(head), decimals: S.lut.decimals, eol: S.lut.eol, domainMin: S.lut.domainMin, domainMax: S.lut.domainMax });
   saveText(baseName() + '_1D.cube', txt);
 };
 $('exinv').onclick = () => {
   const L = S.l1; if (!L) return;
-  const span = inMax() - inMin();
-  const ic = invCols(L), inv = ic.map(c => c.map(v => inMin() + v * span));
-  const rt = Math.max(...L.cols.map((c, i) => C.roundTrip(c, ic[i], S.lut.decimals || 7).max));
-  const txt = C.write1D(inv, { header: header1D(['Inverse of the 1D LUT (input 0-1 = output of the forward LUT)', `Round trip max. error ${rt.toExponential(2)}`]), decimals: S.lut.decimals, eol: S.lut.eol });
+  const span = inMax() - inMin(), E = ext1D(L);
+  const inv = E.map(e => e.inv.map(x => inMin() + x * span));
+  const rt = Math.max(...E.map(e => C.chainError(e, S.lut.decimals || 7).max));
+  const txt = C.write1D(inv, { header: header1D(['Inverse of the 1D LUT (input 0-1 = output of the forward LUT, e.g. of the 3D LUT)', 'Pair with the 1D LUT exported from the same version (its input range is extended to match)', `Chain value -> inverse -> 1D max. error ${rt.toExponential(2)}`]), decimals: S.lut.decimals, eol: S.lut.eol });
   saveText(baseName() + '_1D_inverse.cube', txt);
 };
 
@@ -1088,7 +1099,7 @@ const ro = new ResizeObserver(() => { drawCurves(); drawWedge(); drawL1(); }); r
 if (document.fonts) document.fonts.ready.then(() => { drawCurves(); drawWedge(); });
 if ('serviceWorker' in navigator && window.top === window && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
 /* ---------- version: shown in the header; a newer one on the server shows a Reload bar ---------- */
-const APP_VERSION = '1.15', APP_DATE = '2026-12-10';
+const APP_VERSION = '1.16', APP_DATE = '2026-12-10';
 $('ver').textContent = `v${APP_VERSION}`; $('ver').title = `Version ${APP_VERSION} · ${APP_DATE}`;
 const newer = (a, b) => { const p = v => String(v).split('.').map(Number); const x = p(a), y = p(b); for (let i = 0; i < Math.max(x.length, y.length); i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
 async function checkVersion() {

@@ -493,17 +493,67 @@
     return ys;
   }
 
+  /* A 1D curve covers only its own output range (say 0.014-0.947), but a 3D LUT's channels
+     reach further (say 0-0.975). In the chain 3D -> inverse -> 1D every value outside that
+     range was clipped to the curve's ends, which shifted highlight and shadow colours.
+     So the forward LUT is extended past its input range (linear, reaching 0 and 1 at
+     -ext and 1 + ext) and the inverse maps every value 0-1 into that wider input range.
+     Returns forward samples over [x0, x1] (normalised input) and the inverse over 0-1. */
+  function extended1D(col, opts) {
+    opts = opts || {};
+    const n = col.length, ext = opts.ext || 0.25, lo = opts.lo === undefined ? 0 : opts.lo, hi = opts.hi === undefined ? 1 : opts.hi;
+    const inc = col[n - 1] >= col[0], f0 = col[0], f1 = col[n - 1], tiny = 1e-4;
+    const loEnd = inc ? lo : hi, hiEnd = inc ? hi : lo; // values the curve has to reach at the extended ends
+    const e0 = opts.e0 !== undefined ? opts.e0 : Math.abs(f0 - loEnd) > tiny ? ext : 0, e1 = opts.e1 !== undefined ? opts.e1 : Math.abs(hiEnd - f1) > tiny ? ext : 0;
+    const s0 = e0 ? (f0 - loEnd) / e0 : 0, s1 = e1 ? (hiEnd - f1) / e1 : 0;
+    const x0 = -e0, x1 = 1 + e1;
+    const f = x => {
+      if (x < 0) return f0 + s0 * x;
+      if (x > 1) return f1 + s1 * (x - 1);
+      const p = x * (n - 1), i = Math.min(n - 2, Math.floor(p)), u = p - i; return col[i] + (col[i + 1] - col[i]) * u;
+    };
+    const fsize = opts.size || n, fwd = new Float64Array(fsize);
+    for (let i = 0; i < fsize; i++) fwd[i] = f(x0 + (x1 - x0) * i / (fsize - 1));
+    // inverse over outputs 0-1: inside the curve by search, outside analytically
+    const isize = opts.invSize || n, inv = new Float64Array(isize), sg = inc ? 1 : -1;
+    for (let j = 0; j < isize; j++) {
+      const v = j / (isize - 1), t = sg * v;
+      let x;
+      if (t <= sg * f0) x = s0 ? (v - f0) / s0 : 0;
+      else if (t >= sg * f1) x = s1 ? 1 + (v - f1) / s1 : 1;
+      else {
+        let a = 0, b = n - 1;
+        while (b - a > 1) { const m = (a + b) >> 1; if (sg * col[m] <= t) a = m; else b = m; }
+        x = (a + (v - col[a]) / (col[b] - col[a])) / (n - 1);
+      }
+      inv[j] = Math.min(x1, Math.max(x0, x));
+    }
+    return { fwd, inv, x0, x1 };
+  }
+  /* The chain value -> inverse -> forward, both linear tables, after rounding to the export
+     precision: largest |forward(inverse(v)) - v| over v in 0-1 and where. */
+  function chainError(E, decimals) {
+    const qf = decimals ? Math.pow(10, decimals) : 0, q = a => qf ? Float64Array.from(a, v => Math.round(v * qf) / qf) : a;
+    const F = q(E.fwd), I = q(E.inv);
+    const lerp = (a, t) => { const n = a.length, p = (t < 0 ? 0 : t > 1 ? 1 : t) * (n - 1), i = Math.min(n - 2, Math.floor(p)), u = p - i; return a[i] + (a[i + 1] - a[i]) * u; };
+    let max = 0, at = 0; const S = Math.max(20000, I.length * 2);
+    for (let k = 0; k <= S; k++) { const v = k / S, x = lerp(I, v), w = lerp(F, (x - E.x0) / (E.x1 - E.x0)), e = Math.abs(w - v); if (e > max) { max = e; at = v; } }
+    let slope = 0; for (let i = 1; i < I.length; i++) slope = Math.max(slope, Math.abs(I[i] - I[i - 1]) * (I.length - 1));
+    return { max, at, slope };
+  }
+
   function write1D(cols, opts) {
     const d = opts.decimals || 7, eol = opts.eol || '\n', n = cols[0].length;
     const lines = (opts.header || []).slice();
     lines.push('LUT_1D_SIZE ' + n);
-    if (opts.domainMin && (opts.domainMin[0] !== 0 || opts.domainMax[0] !== 1)) {
+    if (opts.inputRange) lines.push('LUT_1D_INPUT_RANGE ' + fmt(opts.inputRange[0], d) + ' ' + fmt(opts.inputRange[1], d)); // Resolve's keyword
+    else if (opts.domainMin && (opts.domainMin[0] !== 0 || opts.domainMax[0] !== 1)) {
       lines.push('DOMAIN_MIN ' + opts.domainMin.join(' ')); lines.push('DOMAIN_MAX ' + opts.domainMax.join(' '));
     }
     for (let i = 0; i < n; i++) lines.push(fmt(cols[0][i], d) + ' ' + fmt(cols[1][i], d) + ' ' + fmt(cols[2][i], d));
     return lines.join(eol) + eol;
   }
 
-  const api = { parseCube, writeCube, grayAxis, makePchip, reduceCurves, buildDeltaTable, deltaAt, applyDeltas, dataRange, linToCineon, linToLogC3, crc32, zipOne, identityLut, curvesTo1D, checkInvertible, pava, projectStrict, makeInvertible, invert1D, write1D, roundTrip, envelope, invertibleFix, invertibleCurves };
+  const api = { parseCube, writeCube, grayAxis, makePchip, reduceCurves, buildDeltaTable, deltaAt, applyDeltas, dataRange, linToCineon, linToLogC3, crc32, zipOne, identityLut, curvesTo1D, checkInvertible, pava, projectStrict, makeInvertible, invert1D, write1D, roundTrip, envelope, invertibleFix, invertibleCurves, extended1D, chainError };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.LutCore = api;
 })(this);

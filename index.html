@@ -178,6 +178,11 @@ main{display:flex;flex-direction:column}}
       <p class="hint" style="margin-top:6px">Double-click or double-tap an empty spot to insert a point, handy when zoomed in.</p>
     </div>
     <div>
+      <h2>3D export</h2>
+      <div class="row"><button class="btn" id="neuTri" aria-pressed="false">Neutral grey (trilinear): off</button></div>
+      <p class="hint" id="neuTriInfo">Optional. Apps that interpolate a 3D LUT trilinearly (instead of tetrahedrally) mix in the grid points next to the grey axis, which can tint a grey ramp slightly. On: those neighbours are shifted just enough that a grey ramp stays as neutral as with tetrahedral. Only applied to the exported 3D LUT; the curves and the 1D LUTs are unaffected.</p>
+    </div>
+    <div>
       <h2>Invertibility</h2>
       <div class="row"><button class="btn" id="inv3d">Make invertible</button></div>
       <label class="sl" style="margin-top:8px"><span>Min. slope</span><select id="minSlope" class="btn" style="min-height:36px"><option>0.001</option><option selected>0.005</option><option>0.01</option><option>0.02</option><option>0.05</option></select><span></span></label>
@@ -923,6 +928,16 @@ $('inv').onclick = async () => {
 $('minSlope').onchange = () => { prefs.save(); if (S.fixOn) changed(); else if (S.l1) refresh1D(); inv3dStatus(); };
 $('invSize').onchange = $('rangeMode').onchange = () => { l1status(); drawL1(); };
 $('interp1d').onchange = () => { if (S.l1) refresh1D(); };
+function neuTriUI() { $('neuTri').textContent = `Neutral grey (trilinear): ${S.neuTri ? 'on' : 'off'}`; $('neuTri').classList.toggle('on', !!S.neuTri); $('neuTri').setAttribute('aria-pressed', S.neuTri ? 'true' : 'false'); }
+$('neuTri').onclick = async () => {
+  S.neuTri = !S.neuTri; neuTriUI(); prefs.save();
+  if (!S.lut || S.empty) return;
+  await new Promise(r => setTimeout(r, 20));
+  const N = S.lut.size, grid = C.applyDeltas(S.lut.data, S.tables, S.clamp, N, false, S.fix), b = C.trilinearGreyTint(grid, N);
+  if (S.neuTri) { const r = C.neutralizeTrilinear(grid, N), a = C.trilinearGreyTint(r.grid, N);
+    toast(`Grey ramp tint with trilinear: ${(b.max * 1023).toFixed(2)} → ${(a.max * 1023).toFixed(2)} 10-bit code values (worst at ${b.at.toFixed(2)}). Largest change to a grid point ${(r.maxChange * 1023).toFixed(2)} code values. Applied on export.`);
+  } else toast(`Off. The exported 3D LUT is unchanged; its grey ramp tint with trilinear is ${(b.max * 1023).toFixed(2)} code values.`);
+};
 $('npts').onchange = () => { // redistribute control points along the current curves
   NPTS = +$('npts').value; prefs.save();
   if (!S.lut || S.empty) return;
@@ -1036,7 +1051,8 @@ $('export').onclick = async () => {
   if (!S.lut || S.empty) return toast('Load a LUT first.');
   const btn = $('export'); btn.disabled = true; btn.textContent = 'Computing …';
   await new Promise(r => setTimeout(r, 30));
-  const grid = C.applyDeltas(S.lut.data, S.tables, S.clamp, S.lut.size, false, S.fix);
+  let grid = C.applyDeltas(S.lut.data, S.tables, S.clamp, S.lut.size, false, S.fix);
+  if (S.neuTri) grid = C.neutralizeTrilinear(grid, S.lut.size).grid;
   await saveText(baseName() + (S.dirty ? '_edit' : '') + '.cube', C.writeCube(S.lut, grid));
   btn.disabled = false; btn.textContent = 'Export';
 };
@@ -1085,13 +1101,14 @@ const store = (() => {
 let st = 0;
 function saveSoon() { clearTimeout(st); st = setTimeout(() => { if (!S.empty) store.setY({ X: Array.from(S.ctrl[0].x), oy: S.orig.map(k => Array.from(k.y)), cy: S.ctrl.map(k => Array.from(k.y)), fx: !!S.fixOn }); }, 600); }
 const prefs = {
-  save() { try { localStorage.setItem('lutk-prefs2', JSON.stringify({ mode: S.mode, fall: S.fall, link: S.link, fine: S.fine, dragOk: S.dragOk, minSlope: $('minSlope').value, npts: $('npts').value, step: $('stepSel').value, vis: S.vis, lock: S.lock, solo: S.solo })); } catch (e) {} },
+  save() { try { localStorage.setItem('lutk-prefs2', JSON.stringify({ mode: S.mode, fall: S.fall, link: S.link, fine: S.fine, dragOk: S.dragOk, neuTri: !!S.neuTri, minSlope: $('minSlope').value, npts: $('npts').value, step: $('stepSel').value, vis: S.vis, lock: S.lock, solo: S.solo })); } catch (e) {} },
   load() { try { const p = JSON.parse(localStorage.getItem('lutk-prefs2') || 'null'); if (p) Object.assign(S, p); } catch (e) {} }
 };
 
 /* ---------- boot ---------- */
 prefs.load();
 if (S.minSlope && [...$('minSlope').options].some(o => o.value === String(S.minSlope))) $('minSlope').value = S.minSlope;
+neuTriUI();
 if (S.npts) { $('npts').value = S.npts; NPTS = +$('npts').value; }
 if (S.step) $('stepSel').value = S.step;
 $('stepSel').onchange = () => prefs.save();
@@ -1108,7 +1125,7 @@ const ro = new ResizeObserver(() => { drawCurves(); drawWedge(); drawL1(); }); r
 if (document.fonts) document.fonts.ready.then(() => { drawCurves(); drawWedge(); });
 if ('serviceWorker' in navigator && window.top === window && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
 /* ---------- version: shown in the header; a newer one on the server shows a Reload bar ---------- */
-const APP_VERSION = '1.17', APP_DATE = '2026-12-10';
+const APP_VERSION = '1.18', APP_DATE = '2026-12-10';
 $('ver').textContent = `v${APP_VERSION}`; $('ver').title = `Version ${APP_VERSION} · ${APP_DATE}`;
 const newer = (a, b) => { const p = v => String(v).split('.').map(Number); const x = p(a), y = p(b); for (let i = 0; i < Math.max(x.length, y.length); i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
 async function checkVersion() {

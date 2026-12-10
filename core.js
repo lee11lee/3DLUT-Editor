@@ -542,6 +542,45 @@
     return { max, at, slope };
   }
 
+  /* Trilinear interpolation along the grey axis also mixes in the six grid points next to it
+     in each cell, which in many LUTs carry a slight tint. Along the diagonal trilinear is a
+     cubic with control values D_i, mean(three one-step neighbours), mean(three two-step
+     neighbours), D_i+1; tetrahedral is the straight line between D_i and D_i+1. Shifting
+     the neighbours so that their mean differs from the straight line only by a grey
+     amount makes a grey ramp exactly as neutral as with tetrahedral, with the smallest
+     possible change (each neighbour belongs to one diagonal cell only). */
+  function neutralizeTrilinear(grid, N) {
+    const out = new Float64Array(grid), at = (r, g, b) => (r + g * N + b * N * N) * 3;
+    let maxChange = 0;
+    for (let i = 0; i < N - 1; i++) {
+      const D0 = at(i, i, i), D1 = at(i + 1, i + 1, i + 1);
+      const sets = [[[i + 1, i, i], [i, i + 1, i], [i, i, i + 1]], [[i + 1, i + 1, i], [i + 1, i, i + 1], [i, i + 1, i + 1]]];
+      sets.forEach((set, s) => {
+        const wa = s ? 1 / 3 : 2 / 3, target = [0, 1, 2].map(c => wa * grid[D0 + c] + (1 - wa) * grid[D1 + c]);
+        const mean = [0, 1, 2].map(c => set.reduce((m, p) => m + grid[at(...p) + c], 0) / 3);
+        const dev = [0, 1, 2].map(c => mean[c] - target[c]), grey = (dev[0] + dev[1] + dev[2]) / 3;
+        for (const p of set) for (let c = 0; c < 3; c++) { const d = grey - dev[c]; out[at(...p) + c] += d; maxChange = Math.max(maxChange, Math.abs(d)); }
+      });
+    }
+    return { grid: out, maxChange };
+  }
+  /* Largest tint a grey ramp gets with trilinear interpolation compared with tetrahedral:
+     max |(R-G)_tri - (R-G)_tet| and the same for B-G, and where. */
+  function trilinearGreyTint(grid, N, steps) {
+    steps = steps || 2048; let max = 0, atT = 0;
+    const at = (r, g, b) => (r + g * N + b * N * N) * 3;
+    for (let k = 0; k <= steps; k++) {
+      const p = k / steps * (N - 1), i = Math.min(N - 2, Math.floor(p)), t = p - i;
+      const w = [(1 - t) ** 3, t * (1 - t) ** 2, t * t * (1 - t), t ** 3], v = [0, 0, 0], l = [0, 0, 0];
+      const pts = [[[i, i, i]], [[i + 1, i, i], [i, i + 1, i], [i, i, i + 1]], [[i + 1, i + 1, i], [i + 1, i, i + 1], [i, i + 1, i + 1]], [[i + 1, i + 1, i + 1]]];
+      pts.forEach((set, j) => { for (const q of set) for (let c = 0; c < 3; c++) v[c] += w[j] * grid[at(...q) + c]; });
+      for (let c = 0; c < 3; c++) l[c] = (1 - t) * grid[at(i, i, i) + c] + t * grid[at(i + 1, i + 1, i + 1) + c];
+      const e = Math.max(Math.abs((v[0] - v[1]) - (l[0] - l[1])), Math.abs((v[2] - v[1]) - (l[2] - l[1])));
+      if (e > max) { max = e; atT = k / steps; }
+    }
+    return { max, at: atT };
+  }
+
   function write1D(cols, opts) {
     const d = opts.decimals || 7, eol = opts.eol || '\n', n = cols[0].length;
     const lines = (opts.header || []).slice();
@@ -554,6 +593,6 @@
     return lines.join(eol) + eol;
   }
 
-  const api = { parseCube, writeCube, grayAxis, makePchip, reduceCurves, buildDeltaTable, deltaAt, applyDeltas, dataRange, linToCineon, linToLogC3, crc32, zipOne, identityLut, curvesTo1D, checkInvertible, pava, projectStrict, makeInvertible, invert1D, write1D, roundTrip, envelope, invertibleFix, invertibleCurves, extended1D, chainError };
+  const api = { parseCube, writeCube, grayAxis, makePchip, reduceCurves, buildDeltaTable, deltaAt, applyDeltas, dataRange, linToCineon, linToLogC3, crc32, zipOne, identityLut, curvesTo1D, checkInvertible, pava, projectStrict, makeInvertible, invert1D, write1D, roundTrip, envelope, invertibleFix, invertibleCurves, extended1D, chainError, neutralizeTrilinear, trilinearGreyTint };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.LutCore = api;
 })(this);

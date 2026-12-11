@@ -204,8 +204,8 @@ main{display:flex;flex-direction:column}}
       <div id="l1box" hidden>
         <div class="mini"><canvas id="l1cv" aria-label="1D LUT"></canvas></div>
         <p class="hint" id="l1info"></p>
-        <label class="sl"><span>Range</span><select id="rangeMode" class="btn" style="min-height:36px"><option value="safe" selected>0–1 pair (Resolve-safe)</option><option value="ext">Extended input range</option></select><span></span></label>
-        <p class="hint">For the chain 3D LUT → inverse → 1D. The grey curve covers less than 0–1 (colours reach further), so the pair needs room beyond its ends. 0–1 pair: that room is squeezed into 0–1, every value between the LUTs stays inside 0–1, nothing can be clipped; the space between inverse and 1D is then a slightly compressed version of the input. Extended: the 1D keeps its exact input scale and uses LUT_1D_INPUT_RANGE, the inverse outputs values below 0 and above 1.</p>
+        <label class="sl"><span>Range</span><select id="rangeMode" class="btn" style="min-height:36px"><option value="exact" selected>Exact (inverse alone gives the input back)</option><option value="safe">0–1 pair, squeezed (for 3D → inverse → 1D)</option><option value="ext">Extended input range</option></select><span></span></label>
+        <p class="hint">Exact: 3D LUT then inverse turns a grey ramp back into exactly the input (log) ramp; colours that go beyond the grey curve's black and white get clipped there. The other two are for the chain 3D LUT → inverse → 1D, where nothing may clip: the grey curve covers less than 0–1 (colours reach further), so the pair needs room beyond its ends. 0–1 pair, squeezed: that room is squeezed into 0–1, every value between the LUTs stays inside 0–1, nothing can be clipped; the space between inverse and 1D is then a slightly compressed version of the input. Extended: the 1D keeps its exact input scale and uses LUT_1D_INPUT_RANGE, the inverse outputs values below 0 and above 1.</p>
         <label class="sl"><span>Inverse size</span><select id="invSize" class="btn" style="min-height:36px"><option>4096</option><option selected>16384</option><option>65536</option></select><span></span></label>
         <div class="row" style="margin-top:8px">
           <button class="btn" id="inv">Check invertibility</button>
@@ -866,7 +866,8 @@ function check3D() { // grey axis of the edited 3D LUT, per channel
 function ext1D(L) {
   const cols = L.cols.map(q1D), lo = 0, hi = 1, tiny = 1e-4;
   const need0 = cols.some(c => Math.abs(c[0] - (c[c.length - 1] >= c[0] ? lo : hi)) > tiny), need1 = cols.some(c => Math.abs((c[c.length - 1] >= c[0] ? hi : lo) - c[c.length - 1]) > tiny);
-  const o = { invSize: +$('invSize').value, size: L.size, e0: need0 ? 0.25 : 0, e1: need1 ? 0.25 : 0 };
+  const exact = $('rangeMode').value === 'exact';
+  const o = { invSize: +$('invSize').value, size: L.size, e0: need0 && !exact ? 0.25 : 0, e1: need1 && !exact ? 0.25 : 0 };
   return cols.map(c => C.extended1D(c, o));
 }
 function invCols(L) { return ext1D(L).map(E => E.inv); }
@@ -885,6 +886,12 @@ function l1status() {
       const E = ext1D(L), rts = chans.map(c => C.chainError(E[c], S.lut.decimals || 7));
       const e = Math.max(...rts.map(r => r.max)), sl = Math.max(...rts.map(r => r.slope));
       const ext = E[0].x0 < 0 || E[0].x1 > 1;
+      if ($('rangeMode').value === 'exact') {
+        const lo = Math.max(...chans.map(c => Math.min(L.cols[c][0], L.cols[c][L.size - 1]))), hi = Math.min(...chans.map(c => Math.max(L.cols[c][0], L.cols[c][L.size - 1])));
+        const inv = E.map(x => x.inv), n = inv[0].length; let ge = 0;
+        for (const c of chans) for (let k = 0; k <= 4096; k++) { const x = k / 4096, col = L.cols[c], p = x * (L.size - 1), i = Math.min(L.size - 2, Math.floor(p)), u = p - i, v = col[i] + (col[i + 1] - col[i]) * u, q = v * (n - 1), j = Math.min(n - 2, Math.floor(q)), w = q - j; ge = Math.max(ge, Math.abs(inv[c][j] + (inv[c][j + 1] - inv[c][j]) * w - x)); }
+        html += `<br>Exact: grey ramp → 1D curve (= 3D grey axis) → inverse gives the input back within ${(ge * 1023).toFixed(2)} 10-bit code values. Values outside the curve's range ${lo.toFixed(3)}–${hi.toFixed(3)} (e.g. saturated colours beyond its white) are clipped to its ends.`;
+      } else
       html += `<br>Chain value → inverse → 1D (${$('invSize').value} values): max. error ${e.toExponential(1)} = ${(e * 1023).toFixed(2)} 10-bit code values over the full range 0–1.${ext ? ` The curve covers only ${Math.min(...chans.map(c => L.cols[c][0])).toFixed(3)}–${Math.max(...chans.map(c => L.cols[c][L.size - 1])).toFixed(3)}, so the pair gets room beyond the ends (input ${(inMin() + E[0].x0 * (inMax() - inMin())).toFixed(2)}–${(inMin() + E[0].x1 * (inMax() - inMin())).toFixed(2)}${$('rangeMode').value === 'safe' ? ', squeezed into 0–1: no value between the LUTs leaves 0–1' : ', via LUT_1D_INPUT_RANGE'}): 3D LUT values beyond the curve no longer get clipped.` : ''} Inverse is up to ${sl.toFixed(0)}× steeper than linear.`;
     }
     if (L.fixInfo) html += `<br>Correction: max. change ${L.fixInfo.max.toFixed(5)}, ${L.fixInfo.changed} of ${L.size} values adjusted.`;
@@ -1006,7 +1013,7 @@ function header1D(extra) {
 }
 $('ex1d').onclick = () => {
   const L = S.l1; if (!L) return;
-  const E = ext1D(L), span = inMax() - inMin(), ext = E[0].x0 < 0 || E[0].x1 > 1, safe = $('rangeMode').value === 'safe';
+  const E = ext1D(L), span = inMax() - inMin(), ext = E[0].x0 < 0 || E[0].x1 > 1, safe = $('rangeMode').value === 'safe'; // exact mode: no extension, ext is false
   const desc = `1D LUT from the grey axis${L.merged ? ' (RGB merged)' : ''}${L.fixInfo ? ', made invertible' : ''}${$('interp1d').value === 'pchip' ? ', smooth monotone cubic interpolation' : ''}`;
   let head = [desc], txt;
   if (!ext) txt = C.write1D(L.cols, { header: header1D(head), decimals: S.lut.decimals, eol: S.lut.eol, domainMin: S.lut.domainMin, domainMax: S.lut.domainMax });
@@ -1151,7 +1158,7 @@ const ro = new ResizeObserver(() => { drawCurves(); drawWedge(); drawL1(); }); r
 if (document.fonts) document.fonts.ready.then(() => { drawCurves(); drawWedge(); });
 if ('serviceWorker' in navigator && window.top === window && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
 /* ---------- version: shown in the header; a newer one on the server shows a Reload bar ---------- */
-const APP_VERSION = '1.21', APP_DATE = '2026-12-11';
+const APP_VERSION = '1.22', APP_DATE = '2026-12-11';
 $('ver').textContent = `v${APP_VERSION}`; $('ver').title = `Version ${APP_VERSION} · ${APP_DATE}`;
 const newer = (a, b) => { const p = v => String(v).split('.').map(Number); const x = p(a), y = p(b); for (let i = 0; i < Math.max(x.length, y.length); i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
 async function checkVersion() {

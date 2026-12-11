@@ -105,6 +105,7 @@ main{display:flex;flex-direction:column}}
 <body>
 <claude-header>
   <div class="brand"><i></i>LUT Curves<small id="ver" class="ver" title="App version"></small><button class="btn" id="forceUpd" title="Check for updates and reload the newest version" style="min-height:28px;padding:2px 8px;font-size:12px">↻ Update</button></div>
+  <nav class="seg" aria-label="Pages"><button class="on" aria-current="page" style="min-height:34px">Curves</button><button id="toGrid" style="min-height:34px" title="Operations on the 3D grid: smoothing, gamut compression, resampling, point cloud">3D Grid</button></nav>
   <div class="file"><b id="fname">No LUT loaded</b><span id="finfo">Load a .cube file to start</span></div>
   <div class="row hist">
     <button class="btn" id="undo" title="Undo (⌘Z)">↶ Undo</button>
@@ -1090,6 +1091,16 @@ $('export').onclick = async () => {
   btn.disabled = false; btn.textContent = 'Export';
 };
 
+/* 3D Grid page: hands over the edited grid (as exported, without the trilinear export option) */
+$('toGrid').onclick = async () => {
+  if (S.empty) { location.href = 'grid.html'; return; }
+  const b = $('toGrid'); b.disabled = true; b.textContent = 'Preparing …';
+  await new Promise(r => setTimeout(r, 30));
+  const grid = C.applyDeltas(S.lut.data, S.tables, S.clamp, S.lut.size, false, S.fix);
+  await store.put({ name: baseName() + (S.dirty ? '_edit' : '') + '.cube', text: C.writeCube(S.lut, grid), t: Date.now() }, 'handoff');
+  location.href = 'grid.html';
+};
+
 /* iPad / iPhone: the file is ready first, then a tap opens the share sheet (Save to Files)
    or downloads it. Computing before the share sheet costs Safari's tap permission, which
    showed up as "Export cancelled". */
@@ -1126,7 +1137,7 @@ const store = (() => {
   }));
   const tx = async (mode, fn) => { const d = await db(); return new Promise((res, rej) => { const t = d.transaction('s', mode); const r = fn(t.objectStore('s')); t.oncomplete = () => res(r && r.result); t.onerror = () => rej(t.error); }); };
   return {
-    put: (v) => tx('readwrite', s => s.put(v, 'cur')).catch(() => {}),
+    put: (v, key) => tx('readwrite', s => s.put(v, key || 'cur')).catch(() => {}),
     get: () => tx('readonly', s => s.get('cur')).catch(() => null),
     setY: async (y) => { try { const v = await tx('readonly', s => s.get('cur')); if (v) { v.y = y; await tx('readwrite', s => s.put(v, 'cur')); } } catch (e) {} }
   };
@@ -1153,12 +1164,16 @@ store.get().then(v => {
   if (!v || !v.text || !S.empty) return;
   const b = $('resume'); b.hidden = false; b.textContent = `Resume ${v.name}${v.y ? ' (with edits)' : ''}`;
   b.onclick = () => { try { setLut(C.parseCube(v.text), v.name, v.y); toast(`${v.name} restored${v.y ? ', with your edits' : ''}.`); } catch (e) { toast('Could not restore the last LUT.', true); } };
+  if (new URLSearchParams(location.search).get('from') === 'grid') { // handed over from the 3D Grid page
+    history.replaceState(null, '', location.pathname);
+    b.onclick(); b.hidden = true;
+  }
 });
 const ro = new ResizeObserver(() => { drawCurves(); drawWedge(); drawL1(); }); ro.observe($('l1cv')); ro.observe($('fig')); ro.observe(wv);
 if (document.fonts) document.fonts.ready.then(() => { drawCurves(); drawWedge(); });
 if ('serviceWorker' in navigator && window.top === window && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
 /* ---------- version: shown in the header; a newer one on the server shows a Reload bar ---------- */
-const APP_VERSION = '1.22', APP_DATE = '2026-12-11';
+const APP_VERSION = '1.23', APP_DATE = '2026-12-11';
 $('ver').textContent = `v${APP_VERSION}`; $('ver').title = `Version ${APP_VERSION} · ${APP_DATE}`;
 const newer = (a, b) => { const p = v => String(v).split('.').map(Number); const x = p(a), y = p(b); for (let i = 0; i < Math.max(x.length, y.length); i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
 async function checkVersion() {

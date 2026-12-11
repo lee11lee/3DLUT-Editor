@@ -1,0 +1,700 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>LUT 3D Grid</title>
+<meta name="theme-color" content="#1d1d1d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="LUT Curves">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* Second page of LUT Curves: operations on the 3D grid itself. Same neutral grey instrument look. */
+/* VOICE: a quiet grading-suite instrument; precise, no decoration.
+   IDEA: the curves panel of a colour-correction console, set on a neutral 18% grey surround.
+   PICTURE: the large curve plot itself, with the grey wedge strip running beneath it like a step tablet.
+   COLOUR and TYPE: neutral greys only (colour judgement needs a neutral surround), R/G/B as the sole hues; IBM Plex Sans + Plex Mono for values.
+   LAYOUT: thin tool bar, plot left and channel panel right; wedge band full width; below 760px plot, wedge, panel stacked. */
+:root{color-scheme:dark;--bg:#1d1d1d;--panel:#262626;--line:#373737;--ink:#e8e8e8;--mut:#9b9b9b;--soft:#2f2f2f;--hi:#f4f4f4;
+--r:#ff5f57;--g:#3fd16a;--b:#4f9dff;--sans:"IBM Plex Sans",system-ui,-apple-system,sans-serif;--mono:"IBM Plex Mono",ui-monospace,Menlo,monospace}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 var(--sans);overflow-x:clip;
+padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);-webkit-tap-highlight-color:transparent}
+button,input,select{font:inherit;color:inherit}
+claude-header{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px max(2vw,12px);border-bottom:1px solid var(--line);background:var(--bg)}
+.brand{font-weight:600;font-size:17px;letter-spacing:.01em;margin-right:6px;display:flex;align-items:center;gap:8px}
+.brand .ver{font-weight:400;font-size:11px;color:#8a8a8a;font-family:"IBM Plex Mono",monospace}
+.upd{position:fixed;left:50%;top:10px;transform:translateX(-50%);z-index:9;background:#e8e8e8;color:#111;border-radius:10px;padding:8px 10px 8px 14px;display:none;gap:10px;align-items:center;box-shadow:0 4px 20px #0008}.upd.show{display:flex}.upd .btn{background:#111;color:#eee;border-color:#111}
+.brand i{width:18px;height:18px;border-radius:4px;background:linear-gradient(135deg,var(--r),var(--g) 50%,var(--b));display:inline-block}
+.file{flex:1 1 220px;display:flex;flex-direction:column;line-height:1.25;overflow:hidden}
+.file b{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.file span{color:var(--mut);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.btn{min-height:40px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:var(--soft);cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:6px;touch-action:manipulation}
+.btn:hover{background:#383838}.btn:focus-visible,.seg button:focus-visible,.chan button:focus-visible{outline:2px solid var(--hi);outline-offset:2px}
+.btn.pri{background:var(--hi);color:#111;border-color:var(--hi);font-weight:600}.btn.pri:hover{background:#fff}
+.btn:disabled{opacity:.4;cursor:default}
+.btn.on{background:#e8e8e8;color:#111;border-color:#e8e8e8}
+[hidden]{display:none!important}
+main{display:grid;grid-template-columns:minmax(0,1fr) 320px;grid-template-areas:'plot side' 'wedge side';align-items:start}
+.plot{grid-area:plot}.wedge{grid-area:wedge;border-right:1px solid var(--line)}aside{grid-area:side;align-self:stretch;min-height:100%}
+.plot{padding:14px max(1.5vw,10px) 6px;border-right:1px solid var(--line)}
+.fig{position:relative;height:clamp(320px,calc(100vh - 300px),820px);min-height:320px}
+.fig>canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair}
+.ptools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+.ptools .seg button{padding:0 11px}
+.pwrap{display:grid;grid-template-columns:minmax(0,1fr) 76px;gap:10px;align-items:center}
+.mover{display:flex;flex-direction:column;gap:8px;align-items:stretch}
+.mover .btn{min-height:64px;font-size:22px;padding:0}
+.mover select.btn{min-height:40px;font-size:13px;padding:0 2px;text-align:center}
+.mover.idle .btn[data-m]{opacity:.45}
+.mlab{font-size:12px;color:var(--mut);text-align:center}
+.hist .btn{padding:0 11px}
+.readout{display:flex;gap:14px;flex-wrap:wrap;align-items:center;min-height:44px;font:13px/1.3 var(--mono);color:var(--mut);padding:4px 2px}
+.readout b{color:var(--ink);font-weight:500}
+aside{padding:14px;display:flex;flex-direction:column;gap:18px;background:var(--panel)}
+h2{font-size:13px;font-weight:600;color:var(--mut);margin:0 0 8px}
+.chan{display:grid;grid-template-columns:1fr 44px 44px 44px;gap:6px;align-items:center;margin-bottom:6px}
+.chan .nm{display:flex;align-items:center;gap:8px;font-weight:500}
+.chan .nm i{width:12px;height:12px;border-radius:50%}
+.chan button{height:40px;border-radius:8px;border:1px solid var(--line);background:var(--soft);cursor:pointer;display:grid;place-items:center;padding:0;touch-action:manipulation}
+.chan button.on{background:#e8e8e8;color:#111;border-color:#e8e8e8}
+.chan button svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.chan .hd{font-size:12px;color:var(--mut);text-align:center}
+.row{display:flex;gap:6px;flex-wrap:wrap}
+.row .btn{flex:1 1 auto;padding:0 10px}
+.row4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}.row4 .btn{padding:0 4px;font-size:14px}
+label.sl{display:grid;grid-template-columns:auto 1fr 36px;gap:10px;align-items:center;font-size:14px}
+label.sl output{font:13px var(--mono);text-align:right;color:var(--mut)}
+input[type=range]{width:100%;accent-color:#d8d8d8;height:32px}
+.num{display:flex;gap:6px;align-items:center}
+.num input{width:110px;height:40px;border-radius:8px;border:1px solid var(--line);background:#1a1a1a;padding:0 10px;font:16px var(--mono)}
+.hint{font-size:13px;color:var(--mut);margin:0}
+.wedge{padding:12px max(1.5vw,10px) 18px;border-top:1px solid var(--line)}
+.whead{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:10px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.seg button{min-height:38px;padding:0 13px;border:0;background:var(--soft);cursor:pointer;border-right:1px solid var(--line);touch-action:manipulation}
+.seg button:last-child{border-right:0}.seg button.on{background:#e8e8e8;color:#111;font-weight:500}
+.wfig{position:relative;height:132px;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.wfig canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:pointer}
+.toast{position:fixed;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#f0f0f0;color:#111;padding:10px 16px;border-radius:10px;font-size:14px;max-width:min(92vw,560px);box-shadow:0 6px 30px #0008;opacity:0;pointer-events:none;transition:opacity .2s}
+.toast.show{opacity:1}.toast.err{background:#ffd9d6}
+.mini{position:relative;height:150px;margin-top:10px;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.mini canvas{position:absolute;inset:0;width:100%;height:100%}
+.ok{color:#7ee08f}.warn{color:#ffb4ad}
+.dlg{position:fixed;inset:0;background:#000a;display:none;place-items:center;z-index:10;padding:16px}
+.dlg.show{display:grid}
+.dlg>div{background:#2b2b2b;border:1px solid #444;border-radius:14px;padding:20px;max-width:460px;width:100%;box-shadow:0 20px 60px #000a}
+.dlg h3{margin:0 0 8px;font-size:18px;font-weight:600}.dlg p{margin:0 0 10px;color:#cfcfcf}
+.dlg .row{justify-content:flex-end;margin-top:14px}.dlg .row .btn{flex:0 0 auto}
+.drop{position:fixed;inset:0;border:3px dashed #ddd;background:#0009;display:none;place-items:center;font-size:20px;z-index:5}
+.drop.show{display:grid}
+.empty{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:#1d1d1dcc;z-index:2;text-align:center;padding:20px}.empty p{margin:0;font-size:18px;color:#ddd}.empty .btn{font-size:16px;padding:10px 18px}body.nolut .empty{display:flex}
+.busy{opacity:.6;pointer-events:none}
+@media (max-width:760px){.pwrap{grid-template-columns:minmax(0,1fr) 58px}.hist .btn{font-size:14px}main{grid-template-columns:minmax(0,1fr)}.plot,.wedge{border-right:0}.fig{height:min(100vw,66vh)}aside{order:3}.wedge{order:2}
+main{display:flex;flex-direction:column}}
+@media (prefers-reduced-motion:reduce){.toast{transition:none}}
+
+.gmain{display:grid;grid-template-columns:minmax(0,1fr) 340px;grid-template-areas:none;align-items:start}.gmain aside{grid-area:auto}
+.views{padding:12px max(1.5vw,10px) 18px;border-right:1px solid var(--line);display:flex;flex-direction:column;gap:10px}
+.vbar,.imghead{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.vbar .grow{flex:1 1 260px}
+.cfig{position:relative;height:clamp(300px,calc(100vh - 380px),720px);min-height:300px;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#1c1c1c}
+.cfig>canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
+.legend{position:absolute;left:10px;bottom:8px;font:12px var(--mono);color:#cfcfcf;background:#000a;padding:4px 8px;border-radius:6px;pointer-events:none}
+.ifig{border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#1c1c1c}
+.ifig canvas{display:block;width:100%;height:auto}
+.check{display:inline-flex;gap:6px;align-items:center;font-size:14px;color:var(--mut);min-height:38px}
+.check input{width:20px;height:20px}
+.seg.wide{display:flex}.seg.wide button{flex:1 1 0;padding:0 6px}
+label.sl .btn.tog{min-height:34px;padding:0 12px;justify-self:end;grid-column:3/4;min-width:56px}
+label.sl{grid-template-columns:110px 1fr 52px}
+input.hue{background:linear-gradient(90deg,#f44,#ff4 17%,#4f4 33%,#4ff 50%,#44f 67%,#f4f 83%,#f44);border-radius:6px;height:22px;accent-color:#fff}
+.applybox{border:1px solid var(--line);border-radius:10px;padding:12px;background:#2b2b2b;display:flex;flex-direction:column;gap:8px}
+.applybox .btn.pri{flex:1;min-height:48px;font-size:16px}
+.hist-list{margin:0;padding-left:20px;font:13px/1.5 var(--mono);color:#cfcfcf;max-height:180px;overflow:auto}
+nav.seg button{min-height:34px}
+@media (max-width:900px){.gmain{display:flex;flex-direction:column}.views{border-right:0}.cfig{height:min(92vw,62vh)}}
+</style>
+</head>
+<body class="nolut">
+<claude-header>
+  <div class="brand"><i></i>LUT 3D Grid<small id="ver" class="ver" title="App version"></small><button class="btn" id="forceUpd" title="Check for updates and reload the newest version" style="min-height:28px;padding:2px 8px;font-size:12px">↻ Update</button></div>
+  <nav class="seg" aria-label="Pages"><button id="toCurves">Curves</button><button class="on" aria-current="page">3D Grid</button></nav>
+  <div class="file"><b id="fname">No LUT loaded</b><span id="finfo">Load a .cube file to start</span></div>
+  <div class="row hist">
+    <button class="btn" id="undo" title="Undo (⌘Z)">↶ Undo</button>
+    <button class="btn" id="redo" title="Redo (⇧⌘Z)">↷ Redo</button>
+    <button class="btn" id="reset" title="Back to the LUT as it was loaded (Undo reverts)">Reset to source</button>
+  </div>
+  <button class="btn pri" id="open">Load LUT</button>
+  <button class="btn" id="export">Export</button>
+  <input type="file" id="fileIn" accept=".cube,.CUBE,text/plain,application/octet-stream" hidden>
+  <input type="file" id="stillIn" accept="image/*" hidden>
+</claude-header>
+
+<main class="gmain">
+  <section class="views">
+    <div class="vbar">
+      <div class="seg" id="cShow" role="group" aria-label="Grid shown"><button data-v="before">Before</button><button data-v="after" class="on">After</button></div>
+      <div class="seg" id="cCol" role="group" aria-label="Point colour"><button data-v="out" class="on">Colour</button><button data-v="change">Change</button><button data-v="rough">Roughness</button><button data-v="mask">Mask</button></div>
+      <div class="seg" id="cView" role="group" aria-label="View"><button data-v="persp">3D</button><button data-v="grey">Down grey axis</button><button data-v="side">Side</button></div>
+    </div>
+    <div class="cfig" id="cfig"><canvas id="gl" aria-label="3D point cloud of the LUT grid"></canvas>
+      <div class="legend" id="legend"></div>
+      <div class="empty" id="empty"><p>No LUT loaded</p><button class="btn pri" id="open2">Load LUT …</button><button class="btn" id="resume" hidden></button><span class="hint">.cube 3D LUT, any grid size. Files stay on this device. From the Curves page, “3D Grid” brings the edited LUT here.</span></div>
+    </div>
+    <div class="vbar">
+      <label class="sl grow"><span>Position: input</span><input type="range" id="blend" min="0" max="100" value="100"><output id="blendO">output</output></label>
+      <label class="sl"><span>Points</span><select id="step" class="btn" style="min-height:36px"><option value="0">Auto</option><option value="1">All</option><option value="2">Every 2nd</option><option value="4">Every 4th</option></select><span></span></label>
+    </div>
+    <p class="hint">Drag to rotate, pinch or scroll to zoom. Every dot is one grid point, coloured with its output. The slider moves the dots from where they sit in the input (log) cube to where the LUT puts them in the output cube. Before = the grid as it is now, After = with the pending operation.</p>
+
+    <div class="imghead">
+      <div class="seg" id="iSrc" role="group" aria-label="Test image"><button data-v="chart" class="on">Test chart</button><button data-v="still">Still …</button></div>
+      <div class="seg" id="iOv" role="group" aria-label="Image shows"><button data-v="image" class="on">Image</button><button data-v="rough">Roughness</button><button data-v="change">Change ×20</button></div>
+      <div class="seg" id="iRef" role="group" aria-label="Before is"><button data-v="cur" class="on">Before = now</button><button data-v="src">Before = source</button></div>
+      <label class="check"><input type="checkbox" id="iTri"> Trilinear</label>
+    </div>
+    <div class="ifig"><canvas id="img" aria-label="Test image before and after"></canvas></div>
+    <div class="vbar" id="chartCtl">
+      <label class="sl grow"><span>Chart level</span><input type="range" id="cLevel" min="0" max="100" value="45"><output id="cLevelO">0.45</output></label>
+      <label class="sl grow"><span>Chart chroma</span><input type="range" id="cChroma" min="0" max="100" value="30"><output id="cChromaO">0.30</output></label>
+    </div>
+    <p class="hint" id="chartHint">The chart is made of input code values (e.g. Cineon log). Top: grey ramp 0–1. Middle: hue left to right, input level bottom to top, at the chroma set below. Bottom: hue left to right, chroma bottom to top, at the chart level. Each half: before on top, after below.</p>
+  </section>
+
+  <aside>
+    <div>
+      <h2>Operation</h2>
+      <div class="seg wide" id="opTabs" role="tablist"><button data-op="smooth" class="on">Smooth</button><button data-op="gamut">Gamut</button><button data-op="resample">Resample</button></div>
+    </div>
+
+    <div class="op" data-op="smooth">
+      <label class="sl"><span>Strength</span><input type="range" id="smStr" min="0" max="100" step="5" value="50"><output id="smStrO">50%</output></label>
+      <label class="sl"><span>Radius</span><input type="range" id="smPass" min="1" max="8" step="1" value="2"><output id="smPassO">2</output></label>
+      <label class="sl"><span>Rough spots only</span><span></span><button class="btn tog" id="smRough" aria-pressed="false">Off</button></label>
+      <label class="sl" id="smTopRow" hidden><span>Roughest</span><input type="range" id="smTop" min="1" max="50" step="1" value="10"><output id="smTopO">10%</output></label>
+      <p class="hint">Each grid point is averaged with its neighbours in the 3D grid (radius = how many passes, about one grid step each). Straight ramps stay exactly as they are; only bends, bumps and noise are evened out. The 8 cube corners (black, white, primaries, secondaries) never move. “Rough spots only” works only where the grid bends most (see Roughness).</p>
+    </div>
+
+    <div class="op" data-op="gamut" hidden>
+      <label class="sl"><span>Start</span><input type="range" id="gmThr" min="40" max="98" step="1" value="75"><output id="gmThrO">0.75</output></label>
+      <label class="sl"><span>Limit</span><input type="range" id="gmMax" min="50" max="100" step="1" value="90"><output id="gmMaxO">0.90</output></label>
+      <label class="sl"><span>Strength</span><input type="range" id="gmStr" min="0" max="100" step="5" value="100"><output id="gmStrO">100%</output></label>
+      <p class="hint" id="gmInfo">Works on the output colours of the grid points. Saturation is measured per channel as the distance from neutral (0 = grey, 1 = a channel at zero). Below Start nothing changes; above it saturation rolls off smoothly so the most saturated colour of the LUT ends at Limit. Brightness (the highest channel) and hue order stay. Use the mask to limit it to highlights or a hue range of the input.</p>
+    </div>
+
+    <div class="op" data-op="resample" hidden>
+      <label class="sl"><span>New size</span><select id="rsSize" class="btn" style="min-height:36px"><option>17</option><option>33</option><option>65</option><option>129</option></select><span></span></label>
+      <label class="sl"><span>Interpolation</span><select id="rsInt" class="btn" style="min-height:36px"><option value="tetra" selected>Tetrahedral</option><option value="tri">Trilinear</option></select><span></span></label>
+      <p class="hint">Computes a new grid through the current one. Going up (33 → 65) reproduces tetrahedral playback of the old LUT exactly; going down drops grid points (65 → 33 keeps every 2nd). Export then writes the new size.</p>
+    </div>
+
+    <div id="maskBox">
+      <h2>Mask (input)</h2>
+      <div class="seg wide" id="tonePre"><button data-t="all" class="on">All</button><button data-t="sh">Shadows</button><button data-t="mid">Mids</button><button data-t="hi">Highl.</button></div>
+      <label class="sl" style="margin-top:8px"><span>Level from</span><input type="range" id="mLo" min="0" max="100" value="0"><output id="mLoO">0.00</output></label>
+      <label class="sl"><span>Level to</span><input type="range" id="mHi" min="0" max="100" value="100"><output id="mHiO">1.00</output></label>
+      <label class="sl"><span>Softness</span><input type="range" id="mSoft" min="0" max="30" value="8"><output id="mSoftO">0.08</output></label>
+      <label class="sl"><span>Hue range</span><span></span><button class="btn tog" id="mHueOn" aria-pressed="false">Off</button></label>
+      <div id="hueRows" hidden>
+        <label class="sl"><span>Hue</span><input type="range" id="mHue" min="0" max="359" value="30" class="hue"><output id="mHueO">30°</output></label>
+        <label class="sl"><span>Width</span><input type="range" id="mHueW" min="10" max="180" value="60"><output id="mHueWO">60°</output></label>
+      </div>
+      <label class="sl"><span>Min. chroma</span><input type="range" id="mSat" min="0" max="80" value="0"><output id="mSatO">off</output></label>
+      <label class="sl"><span>Keep grey axis</span><span></span><button class="btn tog on" id="mGrey" aria-pressed="true">On</button></label>
+      <p class="hint">The mask picks grid points by their input colour: level = average of the input R, G, B code values (for a log LUT, highlights are the top part), hue and chroma of the input. Keep grey axis leaves the neutral points (R = G = B) and their close neighbours untouched, so the grey curve and its 1D inverse stay as they are. “Mask” in the point view shows the selection.</p>
+    </div>
+
+    <div class="applybox">
+      <p class="hint" id="stats">Load a LUT to start.</p>
+      <div class="row"><button class="btn pri" id="apply" disabled>Apply</button></div>
+      <p class="hint">Nothing changes the grid until you press Apply; one Apply = one Undo step.</p>
+    </div>
+    <div>
+      <h2>History</h2>
+      <ol class="hist-list" id="histList"></ol>
+      <div class="row" style="margin-top:8px"><button class="btn" id="toCurves2">Open in Curves</button></div>
+      <p class="hint">Open in Curves hands the current grid to the curve editor (replaces the LUT stored there).</p>
+    </div>
+  </aside>
+</main>
+
+<div class="toast" id="toast" role="status"></div>
+<div class="upd" id="upd" role="status"><span id="updT"></span><button class="btn" id="updGo">Reload</button></div>
+<div class="dlg" id="cdlg" role="dialog" aria-modal="true" aria-labelledby="cdlgT"><div>
+  <h3 id="cdlgT">Open in Curves?</h3>
+  <p id="cdlgB"></p>
+  <div class="row"><button class="btn" id="cdlgNo">Cancel</button><button class="btn pri" id="cdlgYes">Open in Curves</button></div>
+</div></div>
+<div class="dlg" id="sdlg" role="dialog" aria-modal="true" aria-labelledby="sdlgT"><div>
+  <h3 id="sdlgT">Save file</h3>
+  <p id="sdlgB"></p>
+  <div class="row" style="flex-wrap:wrap"><button class="btn" id="sdlgNo">Close</button><a class="btn" id="sdlgDl" download>Download</a><button class="btn pri" id="sdlgShare">Save to Files …</button></div>
+</div></div>
+<div class="drop" id="drop">Drop a .cube file here</div>
+
+<script src="core.js"></script>
+<script src="grid-core.js"></script>
+<script>
+{
+const C = window.LutCore, G = window.GridCore;
+const $ = id => document.getElementById(id);
+const HIST_MAX = 10;
+const S = {
+  lut: null, name: '', N: 0, data: null, srcN: 0, src: null, clamp: null, empty: true,
+  undo: [], redo: [], hist: [], op: 'smooth', prev: null, applied: false,
+  rough: null, roughRef: 1,
+  cShow: 'after', cCol: 'out', cView: 'persp', blend: 1, step: 0,
+  iSrc: 'chart', iOv: 'image', iRef: 'cur', still: null,
+  tone: 'all', hueOn: false, keepGrey: true, smRough: false
+};
+
+/* ---------- loading ---------- */
+function setGrid(meta, name, data, N, src, srcN, hist) {
+  S.lut = meta; S.name = name; S.data = data; S.N = N; S.src = src || data; S.srcN = srcN || N;
+  S.empty = false; document.body.classList.remove('nolut');
+  const [lo, hi] = C.dataRange(S.src); S.clamp = lo >= 0 && hi <= 1 ? [0, 1] : null;
+  S.undo = []; S.redo = []; S.hist = hist || ['Loaded ' + name]; S.applied = false;
+  $('open').classList.remove('pri'); $('export').classList.add('pri');
+  gridChanged();
+}
+function metaOf(lut) { const m = Object.assign({}, lut); delete m.data; return m; }
+function loadText(text, name, hist) {
+  const lut = C.parseCube(text);
+  setGrid(metaOf(lut), name, lut.data, lut.size, null, null, hist);
+  return lut;
+}
+async function openFile(file) {
+  if (!file) return;
+  document.body.classList.add('busy');
+  try { const lut = loadText(await file.text(), file.name); toast(`${file.name} loaded: ${lut.size}³.`); saveSoon(); }
+  catch (e) { toast(e.message || String(e), true); }
+  document.body.classList.remove('busy');
+}
+function gridChanged() {
+  S.rough = G.roughness(S.data, S.N);
+  S.roughRef = Math.max(1e-6, G.percentile(S.rough, 0.99));
+  const d = S.lut.domainMin[0] !== 0 || S.lut.domainMax[0] !== 1 ? ` · Domain ${S.lut.domainMin[0]}–${S.lut.domainMax[0]}` : '';
+  $('fname').textContent = S.name;
+  $('finfo').textContent = `${S.N}³ · ${(S.N ** 3).toLocaleString('en-US')} points · roughness p99 ${S.roughRef.toFixed(2)}${d}`;
+  $('rsSize').value = String(S.N <= 33 ? 65 : 33);
+  histUI(); undoUI();
+  schedule(0);
+}
+
+/* ---------- operations: preview, apply ---------- */
+function mask() {
+  const lo = +$('mLo').value / 100, hi = +$('mHi').value / 100, soft = +$('mSoft').value / 100;
+  return G.maskWeights(S.N, {
+    tone: lo > 0 || hi < 1 ? { lo, hi, soft } : null,
+    hue: S.hueOn ? { centre: +$('mHue').value, width: +$('mHueW').value } : null,
+    sat: +$('mSat').value > 0 ? { min: +$('mSat').value / 100, soft: 0.04 } : null,
+    keepGrey: S.keepGrey ? 2.5 / (S.N - 1) : 0
+  });
+}
+function opLabel() {
+  const m = [];
+  const lo = +$('mLo').value / 100, hi = +$('mHi').value / 100;
+  if (lo > 0 || hi < 1) m.push(`level ${lo.toFixed(2)}–${hi.toFixed(2)}`);
+  if (S.hueOn) m.push(`hue ${$('mHue').value}°±${+$('mHueW').value / 2}°`);
+  if (+$('mSat').value > 0) m.push(`chroma ≥ ${(+$('mSat').value / 100).toFixed(2)}`);
+  const ms = m.length ? ' · ' + m.join(', ') : '';
+  if (S.op === 'smooth') return `Smooth ${$('smStr').value}%, radius ${$('smPass').value}${S.smRough ? `, roughest ${$('smTop').value}%` : ''}${ms}`;
+  if (S.op === 'gamut') return `Gamut ${(+$('gmThr').value / 100).toFixed(2)}→${(+$('gmMax').value / 100).toFixed(2)}, ${$('gmStr').value}%${ms}`;
+  return `Resample ${S.N}³ → ${$('rsSize').value}³ (${$('rsInt').value === 'tri' ? 'trilinear' : 'tetrahedral'})`;
+}
+function computePreview() {
+  if (S.empty) return;
+  const t0 = performance.now();
+  let r, info = '';
+  if (S.op === 'resample') {
+    const M = +$('rsSize').value;
+    if (M === S.N && $('rsInt').value === 'tetra') { S.prev = null; S.mask = null; return show('Same size: nothing to do.'); }
+    r = { grid: G.resample(S.data, S.N, M, $('rsInt').value === 'tri'), N: M };
+    S.mask = null;
+  } else {
+    S.mask = mask();
+    if (S.op === 'smooth') {
+      const top = +$('smTop').value / 100;
+      const rough = S.smRough ? { lo: G.percentile(S.rough, 1 - top), hi: G.percentile(S.rough, 1 - top / 3) } : null;
+      r = G.smooth3D(S.data, S.N, { strength: +$('smStr').value / 100, passes: +$('smPass').value, mask: S.mask, rough, clamp: S.clamp });
+      S.mask = r.weight;
+    } else {
+      r = G.gamutCompress(S.data, S.N, { threshold: +$('gmThr').value / 100, maxSat: +$('gmMax').value / 100, strength: +$('gmStr').value / 100, mask: S.mask, clamp: S.clamp });
+      info = ` Most saturated output of the grid: ${r.maxDist.toFixed(3)} before, at most ${(+$('gmMax').value / 100).toFixed(2)} after (where the mask is full).`;
+    }
+    r.N = S.N;
+  }
+  const ch = G.changeMap(S.data, S.N, r.grid, r.N);
+  const rough = G.roughness(r.grid, r.N);
+  S.prev = { data: r.grid, N: r.N, change: ch, rough, label: opLabel() };
+  const n = r.N ** 3;
+  show(`Preview: ${ch.count.toLocaleString('en-US')} of ${n.toLocaleString('en-US')} points change, max ${ch.max.toFixed(4)}, mean ${ch.mean.toFixed(5)}. Roughness p99 ${S.roughRef.toFixed(2)} → ${G.percentile(rough, 0.99).toFixed(2)}.${info} (${Math.round(performance.now() - t0)} ms)`);
+  function show(t) { $('stats').textContent = t; $('apply').disabled = !S.prev || (S.prev.N === S.N && S.prev.change.max === 0); }
+  if (S.prev && S.prev.change.max === 0) $('stats').textContent = S.prev.N !== S.N ? `New grid ${S.prev.N}³ (${(S.prev.N ** 3).toLocaleString('en-US')} points). It plays back exactly like the current one: no change in colour.` : 'The mask selects nothing (or the operation has nothing to do here): no change.';
+}
+let pt = 0;
+function schedule(ms = 140) {
+  clearTimeout(pt);
+  pt = setTimeout(() => { S.applied = false; computePreview(); drawAll(); }, ms);
+}
+function apply() {
+  if (!S.prev) return;
+  pushUndo();
+  const label = S.prev.label;
+  S.data = S.prev.data; S.N = S.prev.N; S.prev = null; S.hist.push(label);
+  gridChanged();
+  clearTimeout(pt); S.applied = true; drawAll();
+  $('stats').textContent = `Applied: ${label}. Change a setting to preview again.`; $('apply').disabled = true;
+  toast('Applied. Undo reverts it.');
+  saveSoon();
+}
+const snapshot = () => ({ data: S.data, N: S.N, hist: S.hist.slice() });
+function pushUndo() { S.undo.push(snapshot()); if (S.undo.length > HIST_MAX) S.undo.shift(); S.redo = []; }
+function restore(s) { S.data = s.data; S.N = s.N; S.hist = s.hist; S.prev = null; gridChanged(); saveSoon(); }
+function undo() { if (!S.undo.length) return; S.redo.push(snapshot()); restore(S.undo.pop()); toast('Undone.'); }
+function redo() { if (!S.redo.length) return; S.undo.push(snapshot()); restore(S.redo.pop()); toast('Redone.'); }
+function undoUI() { $('undo').disabled = !S.undo.length; $('redo').disabled = !S.redo.length; $('reset').disabled = S.empty || S.hist.length <= 1; }
+function histUI() { $('histList').innerHTML = ''; for (const h of S.hist) { const li = document.createElement('li'); li.textContent = h; $('histList').appendChild(li); } }
+
+/* ---------- colour helpers ---------- */
+const HEAT = [[34, 34, 46], [92, 40, 128], [200, 60, 90], [250, 140, 40], [255, 236, 130]];
+function heat(v, out, o) {
+  v = v < 0 ? 0 : v > 1 ? 1 : v; const p = v * (HEAT.length - 1), i = Math.min(HEAT.length - 2, Math.floor(p)), u = p - i;
+  for (let c = 0; c < 3; c++) out[o + c] = (HEAT[i][c] + (HEAT[i + 1][c] - HEAT[i][c]) * u) / 255;
+}
+const disp = v => v <= 0 ? 0 : v >= 1 ? 1 : v; // outputs are display code values already
+
+/* ---------- point cloud (WebGL) ---------- */
+const glc = $('gl');
+const gl = glc.getContext('webgl', { antialias: true, premultipliedAlpha: false });
+const V = { yaw: -0.6, pitch: 0.42, zoom: 1, pts: null };
+let prog = null, buf = {};
+if (gl) {
+  const sh = (t, src) => { const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
+  prog = gl.createProgram();
+  gl.attachShader(prog, sh(gl.VERTEX_SHADER, `attribute vec3 aIn;attribute vec3 aOut;attribute vec4 aCol;uniform float uT;uniform mat4 uM;uniform float uS;varying vec3 vC;
+void main(){vec3 p=mix(aIn,aOut,uT)-0.5;gl_Position=uM*vec4(p,1.0);gl_PointSize=uS*aCol.a;vC=aCol.rgb;}`));
+  gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, `precision mediump float;varying vec3 vC;uniform float uRound;
+void main(){if(uRound>0.5){vec2 d=gl_PointCoord-0.5;if(dot(d,d)>0.25)discard;}gl_FragColor=vec4(vC,1.0);}`));
+  gl.linkProgram(prog);
+  for (const k of ['in', 'out', 'col', 'lin', 'lcol']) buf[k] = gl.createBuffer();
+  // wireframe cube + grey axis (aIn = aOut)
+  const E = [], EC = [], add = (a, b, c) => { E.push(...a, ...b); EC.push(...c, 1, ...c, 1); };
+  const cn = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
+  add(cn[0], cn[1], [1, .37, .34]); add(cn[0], cn[2], [.25, .82, .42]); add(cn[0], cn[3], [.31, .62, 1]);
+  const gr = [.42, .42, .42];
+  for (const [a, b] of [[1, 4], [1, 5], [2, 4], [2, 6], [3, 5], [3, 6], [4, 7], [5, 7], [6, 7]]) add(cn[a], cn[b], gr);
+  add(cn[0], cn[7], [.8, .8, .8]);
+  buf.nLin = E.length / 3;
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf.lin); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(E), gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf.lcol); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(EC), gl.STATIC_DRAW);
+}
+function cloudGrid() { // the grid shown and the one it is compared against
+  const after = S.prev && S.cShow === 'after';
+  return after ? { data: S.prev.data, N: S.prev.N, change: S.prev.change.map, rough: S.prev.rough, maskW: S.mask } : { data: S.data, N: S.N, change: S.prev && S.prev.N === S.N ? S.prev.change.map : null, rough: S.rough, maskW: S.prev && S.prev.N === S.N ? S.mask : null };
+}
+function buildCloud() {
+  if (!gl || S.empty) return;
+  const g = cloudGrid(), N = g.N;
+  let step = S.step || (N > 40 ? 2 : 1);
+  const idx = []; for (let i = 0; i < N; i += step) idx.push(i); if (idx[idx.length - 1] !== N - 1) idx.push(N - 1);
+  const m = idx.length, n = m * m * m, pIn = new Float32Array(n * 3), pOut = new Float32Array(n * 3), col = new Float32Array(n * 4), D = N - 1;
+  let maxCh = 0; if (S.cCol === 'change' && g.change) for (const v of g.change) if (v > maxCh) maxCh = v;
+  let k = 0;
+  for (const b of idx) for (const gg of idx) for (const r of idx) {
+    const gi = r + gg * N + b * N * N, o = gi * 3, q = k * 3, c4 = k * 4;
+    pIn[q] = r / D; pIn[q + 1] = gg / D; pIn[q + 2] = b / D;
+    pOut[q] = g.data[o]; pOut[q + 1] = g.data[o + 1]; pOut[q + 2] = g.data[o + 2];
+    let v = -1;
+    if (S.cCol === 'change') v = g.change && maxCh > 0 ? g.change[gi] / maxCh : 0;
+    else if (S.cCol === 'rough') v = g.rough[gi] / S.roughRef;
+    else if (S.cCol === 'mask') v = g.maskW ? g.maskW[gi] : (S.op === 'resample' ? 1 : 0);
+    if (v < 0) { col[c4] = disp(g.data[o]); col[c4 + 1] = disp(g.data[o + 1]); col[c4 + 2] = disp(g.data[o + 2]); col[c4 + 3] = 1; }
+    else { heat(S.cCol === 'change' ? Math.sqrt(Math.min(1, v)) : Math.min(1, v), col, c4); col[c4 + 3] = 0.45 + 0.9 * Math.min(1, v); }
+    k++;
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf.in); gl.bufferData(gl.ARRAY_BUFFER, pIn, gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf.out); gl.bufferData(gl.ARRAY_BUFFER, pOut, gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf.col); gl.bufferData(gl.ARRAY_BUFFER, col, gl.STATIC_DRAW);
+  V.n = n; V.m = m;
+  const lg = { out: '', change: `Change: dark = none, bright = largest (${maxCh.toFixed(4)})`, rough: `Roughness: bright = bends most (scale = p99 of the current grid, ${S.roughRef.toFixed(2)})`, mask: S.op === 'resample' ? 'Resample works on every point' : 'Mask: bright = full effect, dark = untouched' }[S.cCol];
+  $('legend').textContent = lg; $('legend').hidden = !lg;
+  drawCloud();
+}
+function mat() {
+  const w = glc.width, h = glc.height, a = h / w, s = 1.25 * V.zoom;
+  const cy = Math.cos(V.yaw), sy = Math.sin(V.yaw), cp = Math.cos(V.pitch), sp = Math.sin(V.pitch);
+  // rotation: yaw about the vertical (blue/up) axis, then pitch; data axes: x = R, y = B (up), z = G
+  // column-major 4x4: maps data (R, G, B) to clip space
+  const R = [[cy, 0, sy], [sy * sp, cp, -cy * sp], [-sy * cp, sp, cy * cp]]; // rows for (x, y, z) in view
+  const col = (vx, vy, vz) => [R[0][0] * vx + R[0][1] * vy + R[0][2] * vz, R[1][0] * vx + R[1][1] * vy + R[1][2] * vz, R[2][0] * vx + R[2][1] * vy + R[2][2] * vz];
+  const eR = col(1, 0, 0), eG = col(0, 0, 1), eB = col(0, 1, 0); // R → x, G → z (depth), B → up
+  const sx = s * Math.min(1, a), sY = s * Math.min(1, 1 / a), sz = -0.5;
+  return new Float32Array([eR[0] * sx, eR[1] * sY, eR[2] * sz, 0, eG[0] * sx, eG[1] * sY, eG[2] * sz, 0, eB[0] * sx, eB[1] * sY, eB[2] * sz, 0, 0, 0, 0, 1]);
+}
+function drawCloud() {
+  if (!gl) return;
+  const dpr = Math.min(2, devicePixelRatio || 1), w = Math.round(glc.clientWidth * dpr), h = Math.round(glc.clientHeight * dpr);
+  if (glc.width !== w || glc.height !== h) { glc.width = w; glc.height = h; }
+  gl.viewport(0, 0, w, h); gl.clearColor(0.11, 0.11, 0.11, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  if (S.empty || !V.n) return;
+  gl.enable(gl.DEPTH_TEST); gl.useProgram(prog);
+  const L = n => gl.getAttribLocation(prog, n), U = n => gl.getUniformLocation(prog, n);
+  gl.uniformMatrix4fv(U('uM'), false, mat());
+  const bind = (b, loc, size) => { gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0); };
+  // lines
+  gl.uniform1f(U('uT'), 0); gl.uniform1f(U('uS'), 1); gl.uniform1f(U('uRound'), 0);
+  bind(buf.lin, L('aIn'), 3); bind(buf.lin, L('aOut'), 3); bind(buf.lcol, L('aCol'), 4);
+  gl.drawArrays(gl.LINES, 0, buf.nLin);
+  // points
+  const base = Math.max(1.5, Math.min(7, (Math.min(glc.width, glc.height) / (V.m * 3.2)) * V.zoom));
+  gl.uniform1f(U('uT'), S.blend); gl.uniform1f(U('uS'), base); gl.uniform1f(U('uRound'), base > 3 ? 1 : 0);
+  bind(buf.in, L('aIn'), 3); bind(buf.out, L('aOut'), 3); bind(buf.col, L('aCol'), 4);
+  gl.drawArrays(gl.POINTS, 0, V.n);
+}
+function setView(v) {
+  S.cView = v;
+  if (v === 'grey') { V.yaw = -Math.PI / 4; V.pitch = Math.atan(1 / Math.SQRT2); }
+  else if (v === 'side') { V.yaw = -Math.PI / 4; V.pitch = 0; }
+  else { V.yaw = -0.6; V.pitch = 0.42; }
+  V.zoom = 1; segOn('cView', v); drawCloud();
+}
+// rotate / zoom (view only, never changes the LUT)
+{
+  const ptrs = new Map(); let pinch0 = 0, zoom0 = 1;
+  glc.addEventListener('pointerdown', e => { glc.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch0 = Math.hypot(a.x - b.x, a.y - b.y); zoom0 = V.zoom; } });
+  glc.addEventListener('pointermove', e => {
+    const p = ptrs.get(e.pointerId); if (!p) return;
+    if (ptrs.size === 1) { V.yaw += (e.clientX - p.x) * 0.008; V.pitch = Math.max(-1.55, Math.min(1.55, V.pitch + (e.clientY - p.y) * 0.008)); segOn('cView', ''); }
+    p.x = e.clientX; p.y = e.clientY;
+    if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; V.zoom = Math.max(0.4, Math.min(8, zoom0 * Math.hypot(a.x - b.x, a.y - b.y) / pinch0)); }
+    drawCloud();
+  });
+  const up = e => ptrs.delete(e.pointerId);
+  glc.addEventListener('pointerup', up); glc.addEventListener('pointercancel', up);
+  glc.addEventListener('wheel', e => { e.preventDefault(); V.zoom = Math.max(0.4, Math.min(8, V.zoom * Math.exp(-e.deltaY * 0.0015))); drawCloud(); }, { passive: false });
+}
+
+/* ---------- 2D test image, before (top) and after (bottom) ---------- */
+const ic = $('img');
+function sampleScalar(f, N, r, g, b) { // trilinear on a scalar grid
+  const M = N - 1, cl = v => v < 0 ? 0 : v > 1 ? 1 : v;
+  const pr = cl(r) * M, pg = cl(g) * M, pb = cl(b) * M, ir = Math.min(M - 1, pr | 0), ig = Math.min(M - 1, pg | 0), ib = Math.min(M - 1, pb | 0), fr = pr - ir, fg = pg - ig, fb = pb - ib;
+  const at = (x, y, z) => f[x + y * N + z * N * N];
+  const x00 = at(ir, ig, ib) * (1 - fr) + at(ir + 1, ig, ib) * fr, x10 = at(ir, ig + 1, ib) * (1 - fr) + at(ir + 1, ig + 1, ib) * fr;
+  const x01 = at(ir, ig, ib + 1) * (1 - fr) + at(ir + 1, ig, ib + 1) * fr, x11 = at(ir, ig + 1, ib + 1) * (1 - fr) + at(ir + 1, ig + 1, ib + 1) * fr;
+  return (x00 * (1 - fg) + x10 * fg) * (1 - fb) + (x01 * (1 - fg) + x11 * fg) * fb;
+}
+function drawImage() {
+  const dpr = Math.min(2, devicePixelRatio || 1), cssW = ic.clientWidth || 600;
+  if (S.empty) { ic.width = 10; ic.height = 10; return; }
+  let W = Math.min(900, Math.round(cssW * dpr)), H, src;
+  if (S.iSrc === 'still' && S.still) { W = S.still.w; H = S.still.h; src = S.still.px; }
+  else { H = Math.round(W * 0.42); src = G.testChart(W, H, +$('cLevel').value / 100, +$('cChroma').value / 100).px; }
+  const gap = Math.max(2, Math.round(W / 300));
+  ic.width = W; ic.height = H * 2 + gap;
+  ic.style.aspectRatio = `${W} / ${H * 2 + gap}`;
+  const ctx = ic.getContext('2d'), tri = $('iTri').checked;
+  const before = S.iRef === 'src' ? { data: S.src, N: S.srcN } : { data: S.data, N: S.N };
+  const after = S.prev ? { data: S.prev.data, N: S.prev.N } : { data: S.data, N: S.N };
+  const A = G.applyPixels(before.data, before.N, src, tri), B = G.applyPixels(after.data, after.N, src, tri);
+  const rA = S.iOv === 'rough' ? (S.iRef === 'src' ? G.roughness(S.src, S.srcN) : S.rough) : null;
+  const rB = S.iOv === 'rough' ? (S.prev ? S.prev.rough : S.rough) : null;
+  const tmp = [0, 0, 0];
+  const paint = (out, y0, other, rg, N) => {
+    const im = ctx.createImageData(W, H), d = im.data, n = W * H;
+    for (let k = 0; k < n; k++) {
+      const o = k * 3, p = k * 4;
+      if (S.iOv === 'image') { d[p] = disp(out[o]) * 255; d[p + 1] = disp(out[o + 1]) * 255; d[p + 2] = disp(out[o + 2]) * 255; }
+      else if (S.iOv === 'change') { const v = Math.max(Math.abs(out[o] - other[o]), Math.abs(out[o + 1] - other[o + 1]), Math.abs(out[o + 2] - other[o + 2])) * 20; heat(Math.sqrt(v), tmp, 0); d[p] = tmp[0] * 255; d[p + 1] = tmp[1] * 255; d[p + 2] = tmp[2] * 255; }
+      else { heat(sampleScalar(rg, N, src[o], src[o + 1], src[o + 2]) / S.roughRef, tmp, 0); d[p] = tmp[0] * 255; d[p + 1] = tmp[1] * 255; d[p + 2] = tmp[2] * 255; }
+      d[p + 3] = 255;
+    }
+    ctx.putImageData(im, 0, y0);
+  };
+  paint(A, 0, B, rA, before.N); paint(B, H + gap, A, rB, after.N);
+  ctx.fillStyle = '#1d1d1d'; ctx.fillRect(0, H, W, gap);
+  const fs = Math.max(11, Math.round(W / 60));
+  ctx.font = `500 ${fs}px "IBM Plex Sans",system-ui,sans-serif`;
+  const tag = (t, y) => { const tw = ctx.measureText(t).width + fs; ctx.fillStyle = '#000a'; ctx.fillRect(4, y + 4, tw, fs * 1.6); ctx.fillStyle = '#eee'; ctx.fillText(t, 4 + fs / 2, y + 4 + fs * 1.15); };
+  tag(S.iRef === 'src' ? 'Before (source)' : 'Before', 0); tag(S.prev ? 'After (preview)' : 'After (= now, no pending change)', H + gap);
+}
+function drawAll() { buildCloud(); drawImage(); }
+
+/* ---------- UI wiring ---------- */
+function segOn(id, v) { for (const b of $(id).children) b.classList.toggle('on', (b.dataset.v || b.dataset.op || b.dataset.t) === v); }
+function seg(id, key, fn) { $(id).onclick = e => { const b = e.target.closest('button'); if (!b) return; const v = b.dataset.v; fn ? fn(v, b) : (S[key] = v, segOn(id, v), drawAll()); }; }
+seg('cShow', 'cShow'); seg('cCol', 'cCol'); seg('cView', null, setView);
+seg('iOv', 'iOv'); seg('iRef', 'iRef');
+seg('iSrc', null, v => { if (v === 'still') { $('stillIn').click(); return; } S.iSrc = v; segOn('iSrc', v); chartUI(); drawImage(); });
+$('iTri').onchange = drawImage;
+function chartUI() { const ch = S.iSrc === 'chart'; $('chartCtl').hidden = !ch; $('chartHint').hidden = !ch; }
+$('stillIn').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try {
+    const bmp = await createImageBitmap(f), w = Math.min(900, bmp.width), h = Math.round(bmp.height * w / bmp.width);
+    const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const x = cv.getContext('2d'); x.drawImage(bmp, 0, 0, w, h);
+    const d = x.getImageData(0, 0, w, h).data, px = new Float32Array(w * h * 3);
+    for (let k = 0; k < w * h; k++) { px[k * 3] = d[k * 4] / 255; px[k * 3 + 1] = d[k * 4 + 1] / 255; px[k * 3 + 2] = d[k * 4 + 2] / 255; }
+    S.still = { w, h, px }; S.iSrc = 'still'; segOn('iSrc', 'still'); chartUI(); drawImage();
+    toast('Still loaded. Its pixel values are used as input code values, so load a log frame (8-bit, e.g. a PNG or JPEG export).');
+  } catch (err) { toast('Could not read that image.', true); }
+};
+const slider = (id, fmt, after) => { const el = $(id), o = $(id + 'O'); const f = () => { o.textContent = fmt(+el.value); }; el.addEventListener('input', () => { f(); (after || (() => schedule()))(); }); f(); };
+slider('blend', v => v >= 100 ? 'output' : v <= 0 ? 'input' : v + '%', () => { S.blend = +$('blend').value / 100; drawCloud(); });
+slider('cLevel', v => (v / 100).toFixed(2), () => drawImage());
+slider('cChroma', v => (v / 100).toFixed(2), () => drawImage());
+slider('smStr', v => v + '%'); slider('smPass', v => String(v)); slider('smTop', v => v + '%');
+slider('gmThr', v => (v / 100).toFixed(2), () => { if (+$('gmMax').value <= +$('gmThr').value) { $('gmMax').value = Math.min(100, +$('gmThr').value + 2); $('gmMaxO').textContent = (+$('gmMax').value / 100).toFixed(2); } schedule(); });
+slider('gmMax', v => (v / 100).toFixed(2), () => { if (+$('gmMax').value <= +$('gmThr').value) { $('gmThr').value = +$('gmMax').value - 2; $('gmThrO').textContent = (+$('gmThr').value / 100).toFixed(2); } schedule(); });
+slider('gmStr', v => v + '%');
+slider('mLo', v => (v / 100).toFixed(2), () => { S.tone = ''; segOn('tonePre', ''); schedule(); });
+slider('mHi', v => (v / 100).toFixed(2), () => { S.tone = ''; segOn('tonePre', ''); schedule(); });
+slider('mSoft', v => (v / 100).toFixed(2)); slider('mHue', v => v + '°'); slider('mHueW', v => v + '°');
+slider('mSat', v => v ? (v / 100).toFixed(2) : 'off');
+$('step').onchange = () => { S.step = +$('step').value; buildCloud(); };
+$('rsSize').onchange = $('rsInt').onchange = () => schedule();
+const TONES = { all: [0, 100], sh: [0, 35], mid: [30, 70], hi: [65, 100] };
+$('tonePre').onclick = e => { const b = e.target.closest('button'); if (!b) return; const t = TONES[b.dataset.t]; $('mLo').value = t[0]; $('mHi').value = t[1]; $('mLoO').textContent = (t[0] / 100).toFixed(2); $('mHiO').textContent = (t[1] / 100).toFixed(2); S.tone = b.dataset.t; segOn('tonePre', b.dataset.t); schedule(); };
+function tog(id, key, after) { const b = $(id); const set = v => { S[key] = v; b.classList.toggle('on', v); b.setAttribute('aria-pressed', v); b.textContent = v ? 'On' : 'Off'; }; set(S[key]); b.onclick = () => { set(!S[key]); after && after(); schedule(); }; }
+tog('mGrey', 'keepGrey'); tog('mHueOn', 'hueOn', () => { $('hueRows').hidden = !S.hueOn; }); tog('smRough', 'smRough', () => { $('smTopRow').hidden = !S.smRough; });
+$('opTabs').onclick = e => { const b = e.target.closest('button'); if (!b) return; S.op = b.dataset.op; segOn('opTabs', S.op); for (const p of document.querySelectorAll('.op')) p.hidden = p.dataset.op !== S.op; $('maskBox').hidden = S.op === 'resample'; schedule(0); };
+$('apply').onclick = apply;
+$('undo').onclick = undo; $('redo').onclick = redo;
+$('reset').onclick = () => { if (S.empty || S.hist.length <= 1) return; pushUndo(); S.data = S.src; S.N = S.srcN; S.hist = [S.hist[0]]; S.prev = null; gridChanged(); saveSoon(); toast('Back to the source. Undo reverts.'); };
+addEventListener('keydown', e => {
+  if (e.target.matches('input[type=number],input:not([type]),textarea')) return;
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
+});
+
+/* ---------- open / export ---------- */
+$('open').onclick = $('open2').onclick = () => $('fileIn').click();
+$('fileIn').onchange = e => { openFile(e.target.files[0]); e.target.value = ''; };
+let dragDepth = 0;
+addEventListener('dragenter', e => { e.preventDefault(); dragDepth++; $('drop').classList.add('show'); });
+addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; $('drop').classList.remove('show'); } });
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', e => { e.preventDefault(); dragDepth = 0; $('drop').classList.remove('show'); openFile(e.dataTransfer.files[0]); });
+let downloads = null;
+if (window.claude && typeof window.claude.use === 'function') window.claude.use('downloads').then(d => { downloads = d; }).catch(() => {});
+const inArtifact = !!(window.claude && window.claude.use);
+function baseName() { return (S.name || 'LUT').replace(/\.cube$/i, ''); }
+function cubeText() { const meta = Object.assign({}, S.lut, { header: G.headerWithSize(S.lut.header, S.N) }); return C.writeCube(meta, S.data); }
+async function saveText(name, text) {
+  const bytes = new TextEncoder().encode(text);
+  try {
+    if (inArtifact) {
+      if (!downloads) throw new Error('Saving is not available in this view. Open the page in a browser on claude.ai.');
+      try { await downloads.save({ filename: name, data: new Blob([bytes]) }); toast(`${name} saved.`); }
+      catch (err) {
+        if (!err || (err.code !== 'rejected_extension' && err.code !== 'extension_not_enabled')) throw err;
+        const zip = await C.zipOne(name, bytes);
+        await downloads.save({ filename: name.replace(/\.cube$/i, '') + '.zip', data: zip });
+        toast(`The Claude viewer does not allow .cube downloads, so ${name} was saved inside a ZIP. The installed app saves .cube directly.`);
+      }
+    } else {
+      const blob = new Blob([bytes], { type: 'application/octet-stream' });
+      const iOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      if (iOS) saveSheet(name, blob, bytes.length);
+      else { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); toast(`${name} exported (${(bytes.length / 1048576).toFixed(1)} MB).`); }
+    }
+  } catch (e) {
+    if ((e && e.code) === 'declined' || (e && e.name === 'AbortError')) toast('Export cancelled.'); else toast((e && e.message) || 'Export failed.', true);
+  }
+}
+let sheetUrl = null;
+function saveSheet(name, blob, size) {
+  const file = new File([blob], name, { type: 'application/octet-stream' });
+  if (sheetUrl) URL.revokeObjectURL(sheetUrl); sheetUrl = URL.createObjectURL(blob);
+  $('sdlgT').textContent = 'Save ' + name;
+  $('sdlgB').textContent = `${(size / 1048576).toFixed(2)} MB, ready. "Save to Files" opens the share sheet; "Download" puts it in Downloads.`;
+  const dl = $('sdlgDl'); dl.href = sheetUrl; dl.download = name;
+  $('sdlgShare').hidden = !(navigator.canShare && navigator.canShare({ files: [file] }));
+  $('sdlg').classList.add('show');
+  const close = () => $('sdlg').classList.remove('show');
+  $('sdlgNo').onclick = close; dl.onclick = () => { setTimeout(close, 300); toast(`${name} downloaded.`); };
+  $('sdlgShare').onclick = () => navigator.share({ files: [file] }).then(() => { close(); toast(`${name} saved.`); }).catch(e => toast(e && e.name === 'AbortError' ? 'Share sheet closed. Tap again or use Download.' : `Share sheet not available (${(e && e.name) || 'error'}). Use Download.`, !(e && e.name === 'AbortError')));
+}
+$('export').onclick = async () => {
+  if (S.empty) return toast('Load a LUT first.');
+  const btn = $('export'); btn.disabled = true; btn.textContent = 'Writing …';
+  await new Promise(r => setTimeout(r, 30));
+  const tag = S.hist.length > 1 ? (S.N !== S.srcN ? `_${S.N}` : '') + '_grid' : '';
+  await saveText(baseName().replace(/_grid$/, '') + tag + '.cube', cubeText());
+  btn.disabled = false; btn.textContent = 'Export';
+};
+
+/* ---------- pages: Curves <-> 3D Grid share the LUT through IndexedDB ---------- */
+const store = (() => {
+  let dbp = null;
+  const db = () => dbp || (dbp = new Promise((res, rej) => { try { const r = indexedDB.open('lut-kurven', 1); r.onupgradeneeded = () => r.result.createObjectStore('s'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); } catch (e) { rej(e); } }));
+  const tx = async (mode, fn) => { const d = await db(); return new Promise((res, rej) => { const t = d.transaction('s', mode); const r = fn(t.objectStore('s')); t.oncomplete = () => res(r && r.result); t.onerror = () => rej(t.error); }); };
+  return { put: (k, v) => tx('readwrite', s => s.put(v, k)).catch(() => {}), get: k => tx('readonly', s => s.get(k)).catch(() => null), del: k => tx('readwrite', s => s.delete(k)).catch(() => {}) };
+})();
+let st = 0;
+function saveSoon() { clearTimeout(st); st = setTimeout(() => { if (!S.empty) store.put('grid', { name: S.name, meta: S.lut, N: S.N, data: S.data, srcN: S.srcN, src: S.src, hist: S.hist }); }, 800); }
+const goCurves = () => { location.href = 'index.html'; };
+$('toCurves').onclick = goCurves;
+$('toCurves2').onclick = () => {
+  if (S.empty) return goCurves();
+  $('cdlgB').textContent = `The Curves page gets this grid (${S.N}³, ${S.hist.length - 1} operation${S.hist.length === 2 ? '' : 's'}) as its LUT. Whatever LUT and curve edits are stored there are replaced. The grid stays here as well.`;
+  $('cdlg').classList.add('show');
+};
+$('cdlgNo').onclick = () => $('cdlg').classList.remove('show');
+$('cdlgYes').onclick = async () => {
+  $('cdlgYes').disabled = true;
+  const name = baseName().replace(/_grid$/, '') + (S.hist.length > 1 ? '_grid' : '') + '.cube';
+  await store.put('cur', { name, text: cubeText(), y: null });
+  clearTimeout(st); await store.put('grid', { name: S.name, meta: S.lut, N: S.N, data: S.data, srcN: S.srcN, src: S.src, hist: S.hist });
+  location.href = 'index.html?from=grid';
+};
+
+/* ---------- toast ---------- */
+let tt = 0;
+function toast(msg, err) { const t = $('toast'); t.textContent = msg; t.className = 'toast show' + (err ? ' err' : ''); clearTimeout(tt); tt = setTimeout(() => t.className = 'toast', err ? 6500 : 4200); }
+
+/* ---------- boot ---------- */
+undoUI(); chartUI(); drawCloud();
+(async () => {
+  const h = await store.get('handoff');
+  if (h && h.text && Date.now() - h.t < 15 * 60 * 1000) {
+    store.del('handoff');
+    try { loadText(h.text, h.name, [`From Curves: ${h.name}`]); toast(`${h.name} taken over from Curves (${S.N}³).`); saveSoon(); return; } catch (e) { toast('Could not take over the LUT from Curves.', true); }
+  }
+  const g = await store.get('grid');
+  if (g && g.data && S.empty) {
+    const b = $('resume'); b.hidden = false; b.textContent = `Resume ${g.name}${g.hist && g.hist.length > 1 ? ` (${g.hist.length - 1} operations)` : ''}`;
+    b.onclick = () => { setGrid(g.meta, g.name, Float64Array.from(g.data), g.N, Float64Array.from(g.src), g.srcN, g.hist); toast(`${g.name} restored.`); };
+  }
+})();
+const ro = new ResizeObserver(() => { drawCloud(); }); ro.observe($('cfig'));
+let iw = 0; new ResizeObserver(() => { const w = ic.clientWidth; if (Math.abs(w - iw) > 40) { iw = w; drawImage(); } }).observe($('img').parentNode);
+if (!gl) $('legend').textContent = 'WebGL is not available, so the point view is off.';
+if ('serviceWorker' in navigator && window.top === window && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
+
+/* ---------- version ---------- */
+const APP_VERSION = '1.23', APP_DATE = '2026-12-11';
+$('ver').textContent = `v${APP_VERSION}`; $('ver').title = `Version ${APP_VERSION} · ${APP_DATE}`;
+const newer = (a, b) => { const p = v => String(v).split('.').map(Number); const x = p(a), y = p(b); for (let i = 0; i < Math.max(x.length, y.length); i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
+async function checkVersion() { try { const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' }); if (!r.ok) return; const v = await r.json(); if (v && v.version && newer(v.version, APP_VERSION)) { $('updT').textContent = `Version ${v.version} is available (you have ${APP_VERSION}).`; $('upd').classList.add('show'); } } catch (e) {} }
+async function forceRefresh() {
+  try { if (window.caches) for (const k of await caches.keys()) await caches.delete(k); if (navigator.serviceWorker) for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister(); } catch (e) {}
+  const u = new URL(location.href); u.searchParams.set('v', Date.now()); location.replace(u.toString());
+}
+$('forceUpd').onclick = () => { if (inArtifact) return toast('In the Claude viewer the newest version is always shown.'); toast('Reloading fresh …'); setTimeout(forceRefresh, 600); };
+$('updGo').onclick = forceRefresh;
+checkVersion();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkVersion(); });
+}
+</script>
+</body>
+</html>

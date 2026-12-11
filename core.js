@@ -548,8 +548,11 @@
      neighbours), D_i+1; tetrahedral is the straight line between D_i and D_i+1. Shifting
      the neighbours so that their mean differs from the straight line only by a grey
      amount makes a grey ramp exactly as neutral as with tetrahedral, with the smallest
-     possible change (each neighbour belongs to one diagonal cell only). */
-  function neutralizeTrilinear(grid, N) {
+     possible change (each neighbour belongs to one diagonal cell only). With exact, the
+     neighbours' mean lands exactly on the straight line, so a grey ramp follows the grey
+     axis exactly as with tetrahedral (needed when a steep inverse follows: the small
+     bulge of trilinear between grid points would be amplified into bands). */
+  function neutralizeTrilinear(grid, N, exact) {
     const out = new Float64Array(grid), at = (r, g, b) => (r + g * N + b * N * N) * 3;
     let maxChange = 0;
     for (let i = 0; i < N - 1; i++) {
@@ -559,7 +562,7 @@
         const wa = s ? 1 / 3 : 2 / 3, target = [0, 1, 2].map(c => wa * grid[D0 + c] + (1 - wa) * grid[D1 + c]);
         const mean = [0, 1, 2].map(c => set.reduce((m, p) => m + grid[at(...p) + c], 0) / 3);
         const dev = [0, 1, 2].map(c => mean[c] - target[c]), grey = (dev[0] + dev[1] + dev[2]) / 3;
-        for (const p of set) for (let c = 0; c < 3; c++) { const d = grey - dev[c]; out[at(...p) + c] += d; maxChange = Math.max(maxChange, Math.abs(d)); }
+        for (const p of set) for (let c = 0; c < 3; c++) { const d = (exact ? 0 : grey) - dev[c]; out[at(...p) + c] += d; maxChange = Math.max(maxChange, Math.abs(d)); }
       });
     }
     return { grid: out, maxChange };
@@ -567,7 +570,7 @@
   /* Largest tint a grey ramp gets with trilinear interpolation compared with tetrahedral:
      max |(R-G)_tri - (R-G)_tet| and the same for B-G, and where. */
   function trilinearGreyTint(grid, N, steps) {
-    steps = steps || 2048; let max = 0, atT = 0;
+    steps = steps || 2048; let max = 0, atT = 0, tone = 0;
     const at = (r, g, b) => (r + g * N + b * N * N) * 3;
     for (let k = 0; k <= steps; k++) {
       const p = k / steps * (N - 1), i = Math.min(N - 2, Math.floor(p)), t = p - i;
@@ -577,8 +580,9 @@
       for (let c = 0; c < 3; c++) l[c] = (1 - t) * grid[at(i, i, i) + c] + t * grid[at(i + 1, i + 1, i + 1) + c];
       const e = Math.max(Math.abs((v[0] - v[1]) - (l[0] - l[1])), Math.abs((v[2] - v[1]) - (l[2] - l[1])));
       if (e > max) { max = e; atT = k / steps; }
+      tone = Math.max(tone, Math.abs(v[1] - l[1]));
     }
-    return { max, at: atT };
+    return { max, at: atT, tone };
   }
 
   function write1D(cols, opts) {

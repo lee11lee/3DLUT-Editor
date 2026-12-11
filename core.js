@@ -585,6 +585,48 @@
     return { max, at: atT, tone };
   }
 
+  /* "Smooth slope": between control points a and b (fixed ends) lay the points on a rounded
+     curve whose slope changes smoothly from the curve's slope coming into a to the slope
+     leaving b, and never drops below minSlope. The slope profile is
+     d(u) = lo + (hi - lo) * shape(u) with shape = (1 - u)^p for a shoulder (slope falling)
+     or u^p for a toe (slope rising); p is chosen so the curve ends exactly at b. If the rise
+     between a and b is too small for minSlope, b is raised (or a lowered at the top). */
+  function smoothSlope(x, y, a, b, minSlope, lim) {
+    const n = x.length, out = Float64Array.from(y), L = x[b] - x[a];
+    lim = lim || [0, 1];
+    const sec = (i, j) => (y[j] - y[i]) / Math.max(1e-9, x[j] - x[i]);
+    let ma = a > 0 ? sec(a - 1, a) : sec(a, a + 1), mb = b < n - 1 ? sec(b, b + 1) : sec(b - 1, b);
+    ma = Math.max(ma, minSlope); mb = Math.max(mb, minSlope);
+    let ya = y[a], yb = y[b], moved = 0;
+    if (yb - ya < minSlope * L * 1.02) { // not enough rise: raise b, or lower a if b would pass the top
+      const need = minSlope * L * 1.02;
+      if (ya + need <= lim[1]) { moved = ya + need - yb; yb = ya + need; } else { yb = Math.min(yb, lim[1]); moved = (yb - need) - ya; ya = yb - need; }
+    }
+    // keep the bend spread over the whole range instead of a sharp knee: the end slopes are
+    // pulled towards the mean slope (at most 3x it on the steep side, at least 0.35x on the flat side)
+    const mean = (yb - ya) / L;
+    if (ma >= mb) { ma = Math.min(ma, 3 * mean); mb = Math.max(mb, Math.min(0.35 * mean, mean * 0.99)); }
+    else { mb = Math.min(mb, 3 * mean); ma = Math.max(ma, Math.min(0.35 * mean, mean * 0.99)); }
+    ma = Math.max(ma, minSlope); mb = Math.max(mb, minSlope);
+    const R = yb - ya, lo = Math.min(ma, mb), hi = Math.max(ma, mb), fall = ma >= mb;
+    let f;
+    if (R > lo * L * 1.0001 && R < hi * L * 0.9999) {
+      const p = Math.min(40, Math.max(0.05, (hi - lo) * L / (R - lo * L) - 1));
+      // integral of the slope profile, u in 0..1
+      f = u => fall ? ya + L * (lo * u + (hi - lo) * (1 - Math.pow(1 - u, p + 1)) / (p + 1))
+                    : ya + L * (lo * u + (hi - lo) * Math.pow(u, p + 1) / (p + 1));
+      const end = f(1); if (Math.abs(end - yb) > 1e-9) { const g = f; f = u => ya + (g(u) - ya) * (yb - ya) / (end - ya); }
+    } else {
+      // rise outside what the end slopes allow: monotone cubic Hermite with end slopes limited (Fritsch-Carlson)
+      const s = R / L; let m0 = ma, m1 = mb; const al = m0 / s, be = m1 / s, t = al * al + be * be;
+      if (t > 9) { const k = 3 / Math.sqrt(t); m0 = k * al * s; m1 = k * be * s; }
+      f = u => { const h00 = 2 * u ** 3 - 3 * u ** 2 + 1, h10 = u ** 3 - 2 * u ** 2 + u, h01 = -2 * u ** 3 + 3 * u ** 2, h11 = u ** 3 - u ** 2; return h00 * ya + h10 * L * m0 + h01 * yb + h11 * L * m1; };
+    }
+    out[a] = ya; out[b] = yb;
+    for (let k = a + 1; k < b; k++) out[k] = f((x[k] - x[a]) / L);
+    return { y: out, moved };
+  }
+
   function write1D(cols, opts) {
     const d = opts.decimals || 7, eol = opts.eol || '\n', n = cols[0].length;
     const lines = (opts.header || []).slice();
@@ -597,6 +639,6 @@
     return lines.join(eol) + eol;
   }
 
-  const api = { parseCube, writeCube, grayAxis, makePchip, reduceCurves, buildDeltaTable, deltaAt, applyDeltas, dataRange, linToCineon, linToLogC3, crc32, zipOne, identityLut, curvesTo1D, checkInvertible, pava, projectStrict, makeInvertible, invert1D, write1D, roundTrip, envelope, invertibleFix, invertibleCurves, extended1D, chainError, neutralizeTrilinear, trilinearGreyTint };
+  const api = { parseCube, writeCube, grayAxis, makePchip, reduceCurves, buildDeltaTable, deltaAt, applyDeltas, dataRange, linToCineon, linToLogC3, crc32, zipOne, identityLut, curvesTo1D, checkInvertible, pava, projectStrict, makeInvertible, invert1D, write1D, roundTrip, envelope, invertibleFix, invertibleCurves, extended1D, chainError, neutralizeTrilinear, trilinearGreyTint, smoothSlope };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.LutCore = api;
 })(this);

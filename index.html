@@ -172,6 +172,10 @@ main{display:flex;flex-direction:column}}
         <button class="btn" id="smooth">Smooth</button>
         <button class="btn" id="selAll">Select all</button>
       </div>
+      <div class="row" style="margin-top:6px"><button class="btn" id="smSlope">Smooth slope</button></div>
+      <label class="sl" style="margin-top:6px"><span>Strength</span><input type="range" id="smStr" min="0" max="100" step="5" value="100"><output id="smStrO">100%</output></label>
+      <label class="sl"><span>Min. slope</span><select id="smMin" class="btn" style="min-height:36px"><option>0.02</option><option selected>0.05</option><option>0.1</option><option>0.2</option></select><span></span></label>
+      <p class="hint">Smooth slope: select a run of points, for example a flat shoulder. The first and last selected points stay; the ones between are laid on a rounded curve whose slope changes smoothly and never drops below Min. slope. Strength blends between the old and the new curve.</p>
       <div class="row" style="margin-top:6px"><button class="btn" id="delPt">Delete point</button></div>
       <label class="sl" style="margin-top:8px"><span>Points</span><select id="npts" class="btn" style="min-height:36px"><option>12</option><option selected>20</option><option>32</option><option>48</option></select><span></span></label>
       <p class="hint">Number of control points. They are placed where the curve bends most, so more points mean more detail in the shoulder and toe. Changing it redistributes the points along the current curves (Undo reverts).</p>
@@ -758,6 +762,28 @@ $('fall').oninput = e => { S.fall = +e.target.value; $('fallO').textContent = S.
 }
 $('dragOk').onclick = () => { S.dragOk = !S.dragOk; updateUI(); prefs.save(); toast(S.dragOk ? 'Drag is on: points can be moved directly with mouse or finger.' : 'Drag is off: move points only with ▲ ▼.'); };
 $('smooth').onclick = smooth;
+$('smStr').oninput = () => { $('smStrO').textContent = $('smStr').value + '%'; };
+$('smSlope').onclick = () => {
+  if (!hasSel()) return toast('Select a run of points first, e.g. a flat shoulder. The first and last selected point stay where they are.');
+  const k = +$('smStr').value / 100, ms = +$('smMin').value, lim = S.clamp || [-1e9, 1e9];
+  const jobs = [];
+  S.sel.forEach((sel, c) => {
+    if (!editable(c)) return;
+    const idx = []; sel.forEach((v, i) => { if (v) idx.push(i); });
+    if (idx.length < 2 || idx[idx.length - 1] - idx[0] < 2) return;
+    jobs.push([c, idx[0], idx[idx.length - 1]]);
+  });
+  if (!jobs.length) return toast('Select at least three neighbouring points (or two with points between them).');
+  pushUndo();
+  let moved = 0, mx = 0;
+  for (const [c, a, b] of jobs) {
+    const { x, y } = S.ctrl[c], r = C.smoothSlope(x, y, a, b, ms, lim);
+    for (let i = a; i <= b; i++) { const v = y[i] + (r.y[i] - y[i]) * k; mx = Math.max(mx, Math.abs(v - y[i])); y[i] = v; }
+    moved = Math.max(moved, Math.abs(r.moved) * k);
+  }
+  changed();
+  toast(`Smooth slope on ${jobs.length === 3 ? 'R, G and B' : jobs.map(([c]) => NAMES[c]).join(', ')}: largest move ${mx.toFixed(4)}${moved > 1e-6 ? `; the end point had to move ${moved.toFixed(4)} to fit the minimum slope` : ''}. Undo reverts.`);
+};
 $('selAll').onclick = () => { S.sel.forEach((s, c) => s.fill(editable(c) ? 1 : 0)); drawCurves(); updateUI(); };
 $('undo').onclick = undo; $('redo').onclick = redo;
 $('reset').onclick = () => {
@@ -1125,7 +1151,7 @@ const ro = new ResizeObserver(() => { drawCurves(); drawWedge(); drawL1(); }); r
 if (document.fonts) document.fonts.ready.then(() => { drawCurves(); drawWedge(); });
 if ('serviceWorker' in navigator && window.top === window && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
 /* ---------- version: shown in the header; a newer one on the server shows a Reload bar ---------- */
-const APP_VERSION = '1.20', APP_DATE = '2026-12-11';
+const APP_VERSION = '1.21', APP_DATE = '2026-12-11';
 $('ver').textContent = `v${APP_VERSION}`; $('ver').title = `Version ${APP_VERSION} · ${APP_DATE}`;
 const newer = (a, b) => { const p = v => String(v).split('.').map(Number); const x = p(a), y = p(b); for (let i = 0; i < Math.max(x.length, y.length); i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
 async function checkVersion() {

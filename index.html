@@ -185,9 +185,9 @@ main{display:flex;flex-direction:column}}
     <div>
       <h2>Invertibility</h2>
       <div class="row"><button class="btn" id="inv3d">Make invertible</button></div>
-      <label class="sl" style="margin-top:8px"><span>Min. slope</span><select id="minSlope" class="btn" style="min-height:36px"><option>0.001</option><option selected>0.005</option><option>0.01</option><option>0.02</option><option>0.05</option></select><span></span></label>
+      <label class="sl" style="margin-top:8px"><span>Min. slope</span><select id="minSlope" class="btn" style="min-height:36px"><option value="0.001">0.001 · inverse gain ≤ 1000×</option><option value="0.005" selected>0.005 · ≤ 200× (minimal)</option><option value="0.01">0.01 · ≤ 100×</option><option value="0.02">0.02 · ≤ 50×</option><option value="0.05">0.05 · ≤ 20×</option><option value="0.1">0.1 · ≤ 10× (steeper shoulders)</option><option value="0.2">0.2 · ≤ 5× (much steeper)</option></select><span></span></label>
       <p class="hint" id="inv3dInfo"></p>
-      <p class="hint">Make invertible moves the control points so the R, G, B curves of the 3D LUT rise everywhere; moved points get selected, Undo shows the curves before. Wiggles in the source between two points are evened out on the grid. Only spots where a curve is flat or falls get changed, smoothly and as little as possible; the rest stays exactly as it is. Min. slope is how flat a curve may still be there (0.005 = practically flat). Keep it small: film curves are naturally flat in the toe and shoulder, and a high value bends those too. A higher value only helps if the inverse shows noise in very flat parts.</p>
+      <p class="hint">Make invertible moves the control points so the R, G, B curves of the 3D LUT rise everywhere; moved points get selected, Undo shows the curves before. Wiggles in the source between two points are evened out on the grid. Only spots where a curve is flat or falls get changed, smoothly and as little as possible; the rest stays exactly as it is. Min. slope is how flat a curve may still be there (0.005 = practically flat). Keep it small: film curves are naturally flat in the toe and shoulder, and a high value bends those too. Higher values make flat shoulders and toes steeper so the inverse amplifies less (gain shown in the list); they bend the film curve visibly, Undo reverts.</p>
     </div>
     <div>
       <h2>1D LUT</h2>
@@ -1125,7 +1125,7 @@ const ro = new ResizeObserver(() => { drawCurves(); drawWedge(); drawL1(); }); r
 if (document.fonts) document.fonts.ready.then(() => { drawCurves(); drawWedge(); });
 if ('serviceWorker' in navigator && window.top === window && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
 /* ---------- version: shown in the header; a newer one on the server shows a Reload bar ---------- */
-const APP_VERSION = '1.19', APP_DATE = '2026-12-11';
+const APP_VERSION = '1.20', APP_DATE = '2026-12-11';
 $('ver').textContent = `v${APP_VERSION}`; $('ver').title = `Version ${APP_VERSION} · ${APP_DATE}`;
 const newer = (a, b) => { const p = v => String(v).split('.').map(Number); const x = p(a), y = p(b); for (let i = 0; i < Math.max(x.length, y.length); i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
 async function checkVersion() {
